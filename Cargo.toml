@@ -4,10 +4,10 @@ version = "0.1.0"
 edition = "2024"
 description = "Control-panel style GUI for listing and uninstalling Linux apps"
 license = "MIT"
-repository = "https://github.com/<your-github-username>/swlist"
+repository = "https://github.com/7hsann/swlist"
 
 [package.metadata.deb]
-maintainer = "<your-github-username> <you@example.com>"
+maintainer = "7hsann <you@example.com>"
 depends = "$auto"
 section = "utils"
 assets = [

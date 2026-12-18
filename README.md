@@ -9,7 +9,7 @@ Control-panel style Linux GUI (Rust + `eframe`) to list installed apps, inspect 
 - Checks GitHub Releases for newer versions.
 
 ## Install (`.deb`)
-Download the `.deb` from [Releases](https://github.com/<your-github-username>/swlist/releases/latest) and run:
+Download the `.deb` from [Releases](https://github.com/MYUSERNAME/swlist/releases/latest) and run:
 
 ```bash
 sudo apt install ./swlist_0.1.0-1_amd64.deb

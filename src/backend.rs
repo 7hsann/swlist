@@ -336,8 +336,8 @@ pub fn run_in_terminal(cmd: &str) -> Result<(), String> {
         .map_err(|e| format!("Failed to launch gnome-terminal: {e}"))
 }
 
-const UPDATE_API: &str = "https://api.github.com/repos/<your-github-username>/swlist/releases/latest";
-const RELEASES_PAGE: &str = "https://github.com/<your-github-username>/swlist/releases/latest";
+const UPDATE_API: &str = "https://api.github.com/repos/7hsann/swlist/releases/latest";
+const RELEASES_PAGE: &str = "https://github.com/7hsann/swlist/releases/latest";
 
 fn parse_latest_tag(json: &str) -> Option<String> {
     let rest = json.split("\"tag_name\"").nth(1)?;
