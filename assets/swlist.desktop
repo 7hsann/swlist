@@ -1,0 +1,9 @@
+[Desktop Entry]
+Name=swlist
+Comment=List installed apps, inspect dependencies, and uninstall or purge packages
+Exec=/usr/bin/swlist
+Icon=swlist
+Terminal=false
+Type=Application
+Categories=System;Utility;
+

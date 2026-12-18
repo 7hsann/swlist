@@ -1,0 +1,430 @@
+use std::collections::HashSet;
+use std::fs;
+use std::process::Command;
+
+use crate::models::{AppEntry, AppSource, UninstallMode};
+
+fn run_cmd(bin: &str, args: &[&str]) -> Option<String> {
+    let out = Command::new(bin).args(args).output().ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    Some(String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+fn format_kb(raw: &str) -> String {
+    let Ok(kb) = raw.trim().parse::<u64>() else {
+        return "-".into();
+    };
+    if kb >= 1024 {
+        format!("{:.1} MB", kb as f64 / 1024.0)
+    } else {
+        format!("{kb} KB")
+    }
+}
+
+pub fn parse_size_kb(s: &str) -> u64 {
+    let t = s.trim().to_uppercase();
+    let split = t.find(|c: char| !c.is_ascii_digit() && c != '.').unwrap_or(t.len());
+    let Ok(val) = t[..split].parse::<f64>() else {
+        return 0;
+    };
+    let mult = match t[split..].trim() {
+        "G" | "GB" | "GIB" => 1024.0 * 1024.0,
+        "M" | "MB" | "MIB" => 1024.0,
+        "K" | "KB" | "KIB" => 1.0,
+        "B" => 1.0 / 1024.0,
+        _ => 0.0,
+    };
+    (val * mult) as u64
+}
+
+fn shell_quote(s: &str) -> String {
+    format!("'{}'", s.replace('\'', "'\\''"))
+}
+
+pub fn load_apps() -> Vec<AppEntry> {
+    let mut apps = Vec::new();
+    apps.extend(load_apt());
+    apps.extend(load_flatpak());
+    apps.extend(load_opt());
+    apps.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+    apps
+}
+
+fn load_desktop_ids() -> HashSet<String> {
+    let mut ids = HashSet::new();
+    let mut dirs = vec!["/usr/share/applications".to_string()];
+    if let Ok(home) = std::env::var("HOME") {
+        dirs.push(format!("{home}/.local/share/applications"));
+    }
+    for dir in dirs {
+        let Ok(entries) = fs::read_dir(dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.extension().and_then(|e| e.to_str()) != Some("desktop") {
+                continue;
+            }
+            let Ok(text) = fs::read_to_string(&path) else {
+                continue;
+            };
+            if text.lines().any(|l| l.trim() == "NoDisplay=true") {
+                continue;
+            }
+            if let Some(stem) = path.file_stem().and_then(|s| s.to_str()) {
+                ids.insert(stem.to_lowercase());
+            }
+            if let Some(exec) = text.lines().find_map(|l| l.strip_prefix("Exec="))
+                && let Some(bin) = exec.split_whitespace().next()
+                && let Some(name) = bin.rsplit('/').next()
+            {
+                ids.insert(name.to_lowercase());
+            }
+        }
+    }
+    ids
+}
+
+fn load_apt() -> Vec<AppEntry> {
+    let Some(manual_out) = run_cmd("apt-mark", &["showmanual"]) else {
+        return Vec::new();
+    };
+    let desktop_ids = load_desktop_ids();
+    let manual: HashSet<&str> = manual_out.lines().map(str::trim).collect();
+    let Some(query_out) = run_cmd(
+        "dpkg-query",
+        &[
+            "-W",
+            "-f=${Package}\t${Version}\t${Installed-Size}\t${binary:Summary}\n",
+        ],
+    ) else {
+        return Vec::new();
+    };
+    query_out
+        .lines()
+        .filter_map(|line| {
+            let mut cols = line.splitn(4, '\t');
+            let pkg = cols.next()?.trim();
+            if !manual.contains(pkg) {
+                return None;
+            }
+            Some(AppEntry {
+                name: pkg.into(),
+                id: pkg.into(),
+                source: AppSource::Apt,
+                version: cols.next().unwrap_or("-").into(),
+                size: format_kb(cols.next().unwrap_or("")),
+                desc: cols.next().unwrap_or("").into(),
+                is_main: desktop_ids.contains(&pkg.to_lowercase()), // shortcut: matches .desktop stem or Exec basename, not dpkg -S
+                deps: Vec::new(),
+                selected: false,
+            })
+        })
+        .collect()
+}
+
+fn load_flatpak() -> Vec<AppEntry> {
+    let Some(out) = run_cmd(
+        "flatpak",
+        &[
+            "list",
+            "--app",
+            "--columns=name,application,version,size,description",
+        ],
+    ) else {
+        return Vec::new();
+    };
+    out.lines()
+        .filter_map(|line| {
+            let mut cols = line.splitn(5, '\t');
+            let name = cols.next()?.trim();
+            let id = cols.next()?.trim();
+            Some(AppEntry {
+                name: name.into(),
+                id: id.into(),
+                source: AppSource::Flatpak,
+                version: cols.next().unwrap_or("-").trim().into(),
+                size: cols.next().unwrap_or("-").trim().into(),
+                desc: cols.next().unwrap_or("").trim().into(),
+                is_main: true,
+                deps: Vec::new(),
+                selected: false,
+            })
+        })
+        .collect()
+}
+
+fn load_opt() -> Vec<AppEntry> {
+    let Ok(entries) = fs::read_dir("/opt") else {
+        return Vec::new();
+    };
+    entries
+        .flatten()
+        .filter_map(|e| {
+            let path = e.path();
+            if !path.is_dir() {
+                return None;
+            }
+            let name = e.file_name().to_string_lossy().into_owned();
+            let id = path.to_string_lossy().into_owned();
+            let size = run_cmd("du", &["-sh", &id])
+                .and_then(|out| out.split_whitespace().next().map(str::to_owned))
+                .unwrap_or_else(|| "-".into());
+            Some(AppEntry {
+                name,
+                id,
+                source: AppSource::Opt,
+                version: "-".into(),
+                size,
+                desc: "Third-party bundle in /opt".into(),
+                is_main: true,
+                deps: Vec::new(),
+                selected: false,
+            })
+        })
+        .collect()
+}
+
+pub fn fetch_deps(app: &AppEntry) -> Vec<String> {
+    match app.source {
+        AppSource::Apt => run_cmd("apt-cache", &["depends", &app.id])
+            .unwrap_or_default()
+            .lines()
+            .filter_map(|l| {
+                let t = l.trim();
+                t.strip_prefix("Depends: ")
+                    .or_else(|| t.strip_prefix("PreDepends: "))
+                    .map(str::to_owned)
+            })
+            .collect(),
+        AppSource::Flatpak => run_cmd("flatpak", &["info", "--show-runtime", &app.id])
+            .unwrap_or_default()
+            .lines()
+            .map(|l| format!("runtime: {}", l.trim()))
+            .collect(),
+        AppSource::Opt => Vec::new(),
+    }
+}
+
+pub fn find_leftovers(app: &AppEntry) -> Vec<String> {
+    let Ok(home) = std::env::var("HOME") else {
+        return Vec::new();
+    };
+    let name_l = app.name.to_lowercase();
+    let id_l = app.id.to_lowercase();
+    let mut found = Vec::new();
+    for base in [".config", ".local/share", ".cache"] {
+        let dir = format!("{home}/{base}");
+        let Ok(canon_base) = fs::canonicalize(&dir) else {
+            continue;
+        };
+        let Ok(entries) = fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let fname = entry.file_name().to_string_lossy().into_owned();
+            let fl = fname.to_lowercase();
+            if fl == name_l || fl == id_l {
+                let Ok(real) = fs::canonicalize(entry.path()) else {
+                    continue;
+                };
+                if real.starts_with(&canon_base) {
+                    found.push(real.to_string_lossy().into_owned());
+                }
+            }
+        }
+    }
+    found.sort();
+    found
+}
+
+pub fn build_leftover_cmd(paths: &[String]) -> String {
+    let Ok(home) = std::env::var("HOME") else {
+        return String::new();
+    };
+    build_leftover_cmd_with_home(paths, &home)
+}
+
+fn build_leftover_cmd_with_home(paths: &[String], home: &str) -> String {
+    let prefixes = [
+        format!("{home}/.config/"),
+        format!("{home}/.local/share/"),
+        format!("{home}/.cache/"),
+    ];
+    let quoted: Vec<String> = paths
+        .iter()
+        .filter(|p| !p.contains("..") && prefixes.iter().any(|pre| p.starts_with(pre)))
+        .map(|p| shell_quote(p))
+        .collect();
+    if quoted.is_empty() {
+        String::new()
+    } else {
+        format!("rm -rf {}", quoted.join(" "))
+    }
+}
+
+pub fn build_uninstall_cmd(selected: &[&AppEntry], mode: UninstallMode) -> String {
+    let mut apt = Vec::new();
+    let mut flatpak = Vec::new();
+    let mut opt = Vec::new();
+
+    for app in selected {
+        match app.source {
+            AppSource::Apt => apt.push(shell_quote(&app.id)),
+            AppSource::Flatpak => flatpak.push(shell_quote(&app.id)),
+            AppSource::Opt if app.id.starts_with("/opt/") && !app.id.contains("..") => {
+                opt.push(shell_quote(&app.id));
+            }
+            AppSource::Opt => {}
+        }
+    }
+
+    let mut parts = Vec::new();
+    if !apt.is_empty() {
+        let joined = apt.join(" ");
+        match mode {
+            UninstallMode::Remove => parts.push(format!("sudo apt remove -y {joined}")),
+            UninstallMode::Purge => {
+                parts.push(format!("sudo apt purge --auto-remove -y {joined}"))
+            }
+        }
+    }
+    if !flatpak.is_empty() {
+        let joined = flatpak.join(" ");
+        match mode {
+            UninstallMode::Remove => parts.push(format!("flatpak uninstall -y {joined}")),
+            UninstallMode::Purge => {
+                parts.push(format!("flatpak uninstall -y --delete-data {joined}"))
+            }
+        }
+    }
+    if !opt.is_empty() {
+        parts.push(format!("sudo rm -rf {}", opt.join(" ")));
+    }
+    parts.join(" && ")
+}
+
+pub fn run_pkexec(cmd: &str) -> Result<String, String> {
+    let root_cmd = cmd
+        .strip_prefix("sudo ")
+        .unwrap_or(cmd)
+        .replace("&& sudo ", "&& ");
+    let out = Command::new("pkexec")
+        .args(["sh", "-c", &root_cmd])
+        .output()
+        .map_err(|e| format!("Failed to start pkexec: {e}"))?;
+    let mut log = String::from_utf8_lossy(&out.stdout).into_owned();
+    let err = String::from_utf8_lossy(&out.stderr);
+    if !err.is_empty() {
+        log.push_str(&err);
+    }
+    if out.status.success() {
+        Ok(log)
+    } else {
+        Err(log)
+    }
+}
+
+pub fn run_in_terminal(cmd: &str) -> Result<(), String> {
+    let script = format!("{cmd}; echo; read -p 'Press Enter to close...' _");
+    Command::new("gnome-terminal")
+        .args(["--", "sh", "-c", &script])
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| format!("Failed to launch gnome-terminal: {e}"))
+}
+
+const UPDATE_API: &str = "https://api.github.com/repos/<your-github-username>/swlist/releases/latest";
+const RELEASES_PAGE: &str = "https://github.com/<your-github-username>/swlist/releases/latest";
+
+fn parse_latest_tag(json: &str) -> Option<String> {
+    let rest = json.split("\"tag_name\"").nth(1)?;
+    let val = rest.split(':').nth(1)?.trim_start();
+    let tag = val.strip_prefix('"')?.split('"').next()?;
+    Some(tag.to_string())
+}
+
+pub fn check_update() -> String {
+    let current = env!("CARGO_PKG_VERSION");
+    let Some(json) = run_cmd("curl", &["-fsSL", "--max-time", "8", UPDATE_API]) else {
+        return format!("Could not check updates (current: v{current}).");
+    };
+    let Some(tag) = parse_latest_tag(&json) else {
+        return format!("No release tag found (current: v{current}).");
+    };
+    let latest = tag.trim_start_matches('v');
+    if latest == current {
+        format!("Up to date (v{current}).")
+    } else {
+        format!("Update available: {tag} (current: v{current})\n{RELEASES_PAGE}")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn app(id: &str, source: AppSource) -> AppEntry {
+        AppEntry {
+            name: id.into(),
+            id: id.into(),
+            source,
+            version: "-".into(),
+            size: "-".into(),
+            desc: "".into(),
+            is_main: true,
+            deps: Vec::new(),
+            selected: true,
+        }
+    }
+
+    #[test]
+    fn builds_remove_and_purge_commands() {
+        let a = app("vlc", AppSource::Apt);
+        let f = app("org.gimp.GIMP", AppSource::Flatpak);
+        let o = app("/opt/google", AppSource::Opt);
+        let bad = app("/etc/passwd", AppSource::Opt);
+        let list = [&a, &f, &o, &bad];
+
+        assert_eq!(
+            build_uninstall_cmd(&list, UninstallMode::Remove),
+            "sudo apt remove -y 'vlc' && flatpak uninstall -y 'org.gimp.GIMP' && sudo rm -rf '/opt/google'"
+        );
+        assert_eq!(
+            build_uninstall_cmd(&list, UninstallMode::Purge),
+            "sudo apt purge --auto-remove -y 'vlc' && flatpak uninstall -y --delete-data 'org.gimp.GIMP' && sudo rm -rf '/opt/google'"
+        );
+    }
+
+    #[test]
+    fn formats_and_parses_sizes() {
+        assert_eq!(format_kb("512"), "512 KB");
+        assert_eq!(format_kb("2048"), "2.0 MB");
+        assert_eq!(format_kb("bad"), "-");
+        assert_eq!(parse_size_kb("12 KB"), 12);
+        assert_eq!(parse_size_kb("2.0 MB"), 2048);
+        assert_eq!(parse_size_kb("1G"), 1024 * 1024);
+        assert_eq!(parse_size_kb("-"), 0);
+    }
+
+    #[test]
+    fn guards_leftover_paths_to_home_subdirs() {
+        let valid = "/home/test/.config/vlc".to_string();
+        let traversal = "/home/test/.config/../.ssh".to_string();
+        let outside = "/etc/passwd".to_string();
+        assert_eq!(
+            build_leftover_cmd_with_home(&[valid.clone(), traversal, outside], "/home/test"),
+            format!("rm -rf '{valid}'")
+        );
+    }
+
+    #[test]
+    fn parses_github_release_tag() {
+        let sample = r#"{"url":"https://api.github.com/...","tag_name": "v0.2.0","draft":false}"#;
+        assert_eq!(parse_latest_tag(sample).as_deref(), Some("v0.2.0"));
+        assert_eq!(parse_latest_tag("{}"), None);
+    }
+}
+

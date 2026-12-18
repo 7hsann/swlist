@@ -1,0 +1,7 @@
+read instruction.txt for this project
+the project is to create gui app using rust on linux
+the app list all installed app, app dpendencies, toggle uninstall (for this give user cli command for uninstalling selected apps, either clean uninstall using purge or just uninstall or execute the command from the app)
+on windows we know htere are cpanel and uninstal apps window to show all installed apps. i want to create it on linux
+since we know on linux all installed app by user stored on opt and dependency stored on home, we can use that
+
+now do u already read instruction.txt?
