@@ -65,8 +65,6 @@ pub fn apply_theme(ctx: &egui::Context) {
     ctx.set_global_style(style);
 }
 
-// From Uiverse.io by Codewithvinay - https://uiverse.io/Codewithvinay/orange-earwig-38
-// MIT License, Copyright (c) Codewithvinay (Anonymous)
 fn show_neu_card<R>(
     ui: &mut egui::Ui,
     radius: u8,
@@ -78,54 +76,136 @@ fn show_neu_card<R>(
 ) -> egui::InnerResponse<R> {
     let dark_idx = ui.painter().add(egui::Shape::Noop);
     let light_idx = ui.painter().add(egui::Shape::Noop);
+    let face_idx = ui.painter().add(egui::Shape::Noop);
     let cr = CornerRadius::same(radius);
     let inner = egui::Frame::new()
-        .fill(if selected { ACCENT_BG } else { BG })
         .corner_radius(cr)
         .inner_margin(Margin::same(padding))
-        .stroke(Stroke::new(1.0_f32, if selected { ACCENT } else { Color32::TRANSPARENT }))
         .show(ui, add_contents);
 
     let rect = inner.response.rect;
-    ui.painter().set(
-        dark_idx,
-        Shadow {
-            offset: [shadow_offset, shadow_offset],
+    for (idx, o, color) in [
+        (dark_idx, shadow_offset, SHADE),
+        (light_idx, -shadow_offset, HIGHLIGHT),
+    ] {
+        let shadow = Shadow {
+            offset: [o, o],
             blur: shadow_blur,
             spread: 0,
-            color: SHADE,
-        }
-        .as_shape(rect, cr),
-    );
-    ui.painter().set(
-        light_idx,
-        Shadow {
-            offset: [-shadow_offset, -shadow_offset],
-            blur: shadow_blur,
-            spread: 0,
-            color: HIGHLIGHT,
-        }
-        .as_shape(rect, cr),
-    );
+            color,
+        };
+        ui.painter().set(idx, shadow.as_shape(rect, cr));
+    }
+    let id = inner.response.id.with("pressed");
+    let t = ui.ctx().animate_bool_with_time(id, selected, 0.5);
+    ui.painter()
+        .set(face_idx, inset_shape(rect, cr, BG, 5.0, 16.0, t));
     inner
 }
 
-fn neu_card(selected: bool) -> egui::Frame {
-    egui::Frame::new()
-        .fill(if selected { ACCENT_BG } else { BG })
-        .corner_radius(CornerRadius::same(14))
-        .inner_margin(Margin::same(12))
-        .stroke(Stroke::new(1.0_f32, if selected { ACCENT } else { HIGHLIGHT }))
-        .shadow(Shadow {
-            offset: [4, 4],
-            blur: 10,
+const SOFT_BG: Color32 = Color32::from_rgb(0xE8, 0xE8, 0xE8);
+const SOFT_SHADE: Color32 = Color32::from_rgb(0xC5, 0xC5, 0xC5);
+
+fn soft_shadow(
+    ui: &egui::Ui,
+    rect: egui::Rect,
+    cr: CornerRadius,
+    offset: i8,
+    blur: u8,
+    strength: f32,
+) {
+    for (o, color) in [(offset, SOFT_SHADE), (-offset, HIGHLIGHT)] {
+        let color = color.gamma_multiply(strength);
+        let shadow = Shadow {
+            offset: [o, o],
+            blur,
             spread: 0,
-            color: SHADE,
-        })
+            color,
+        };
+        ui.painter().add(shadow.as_shape(rect, cr));
+    }
 }
 
-// From Uiverse.io by Pradeepsaranbishnoi - https://uiverse.io/Pradeepsaranbishnoi/jolly-robin-0
-// MIT License, Copyright (c) Pradeepsaranbishnoi (Pradeep Saran)
+// egui has no CSS `inset` shadow: build the face as a mesh, shaded per vertex.
+fn inset_shape(
+    rect: egui::Rect,
+    cr: CornerRadius,
+    base: Color32,
+    offset: f32,
+    blur: f32,
+    strength: f32,
+) -> egui::Shape {
+    use std::f32::consts::FRAC_PI_2;
+    const RINGS: u32 = 8;
+    const STEPS: u32 = 8;
+
+    let radius = f32::from(cr.nw);
+    let shade = |p: egui::Pos2| {
+        // Distance outside the rounded rect after moving it by `shift`.
+        let cover = |shift: f32| {
+            let q = (p - rect.center() - egui::Vec2::splat(shift)).abs() - rect.size() / 2.0
+                + egui::Vec2::splat(radius);
+            let dist = q.max(egui::Vec2::ZERO).length() + q.x.max(q.y).min(0.0) - radius;
+            (0.5 + dist / blur).clamp(0.0, 1.0) * strength
+        };
+        base.lerp_to_gamma(HIGHLIGHT, cover(-offset))
+            .lerp_to_gamma(SOFT_SHADE, cover(offset))
+    };
+
+    let depth = (offset + blur / 2.0).min(rect.height() / 2.0);
+    let mut mesh = egui::Mesh::default();
+    let mut n = 0;
+    for ring in 0..=RINGS {
+        let d = depth * ring as f32 / RINGS as f32;
+        let r = (radius - d).max(0.0);
+        let core = rect.shrink(d + r);
+        let corners = [
+            core.right_bottom(),
+            core.left_bottom(),
+            core.left_top(),
+            core.right_top(),
+        ];
+        let mut points = Vec::new();
+        for (i, &c) in corners.iter().enumerate() {
+            let at = |s: u32| {
+                let a = FRAC_PI_2 * (i as f32 + s as f32 / STEPS as f32);
+                c + r * egui::vec2(a.cos(), a.sin())
+            };
+            points.extend((0..=STEPS).map(at));
+            let end = at(STEPS);
+            let next = corners[(i + 1) % 4] + (end - c);
+            points.extend((1..STEPS).map(|s| end.lerp(next, s as f32 / STEPS as f32)));
+        }
+        n = points.len() as u32;
+        for p in points {
+            mesh.colored_vertex(p, shade(p));
+        }
+        if ring > 0 {
+            for i in 0..n {
+                let j = (i + 1) % n;
+                let (out, inn) = ((ring - 1) * n, ring * n);
+                mesh.add_triangle(out + i, out + j, inn + i);
+                mesh.add_triangle(out + j, inn + j, inn + i);
+            }
+        }
+    }
+    mesh.colored_vertex(rect.center(), shade(rect.center()));
+    for i in 0..n {
+        mesh.add_triangle(RINGS * n + i, RINGS * n + (i + 1) % n, (RINGS + 1) * n);
+    }
+
+    // The thin outline smooths the mesh edge.
+    egui::Shape::Vec(vec![
+        egui::Shape::mesh(mesh),
+        egui::Shape::rect_stroke(
+            rect,
+            cr,
+            Stroke::new(1.0_f32, base),
+            egui::StrokeKind::Middle,
+        ),
+    ])
+}
+
 fn neu_button(
     ui: &mut egui::Ui,
     label: &str,
@@ -133,106 +213,47 @@ fn neu_button(
     enabled: bool,
     danger: bool,
 ) -> egui::Response {
-    let font_size = 13.0_f32;
-    let pad = egui::vec2(14.0, 7.0);
-    let galley = ui.painter().layout_no_wrap(
-        label.to_owned(),
-        egui::FontId::proportional(font_size),
-        TEXT_PRIMARY,
-    );
-    let desired = egui::vec2((galley.size().x + pad.x * 2.0).max(56.0), 32.0);
+    let font = egui::FontId::proportional(13.0);
+    let text_width = ui
+        .painter()
+        .layout_no_wrap(label.to_owned(), font.clone(), TEXT_PRIMARY)
+        .size()
+        .x;
     let sense = if enabled {
         egui::Sense::click()
     } else {
         egui::Sense::hover()
     };
-    let (rect, resp) = ui.allocate_exact_size(desired, sense);
+    let size = egui::vec2((text_width + 32.0).max(56.0), 32.0);
+    let (rect, resp) = ui.allocate_exact_size(size, sense);
 
     let pressed = enabled && resp.is_pointer_button_down_on();
     let t = ui
         .ctx()
-        .animate_bool_with_time(resp.id, pressed || active, 0.25);
-    let cr = CornerRadius::same(10);
+        .animate_bool_with_time(resp.id, pressed || active, 0.3);
+    let cr = CornerRadius::same(8);
 
-    // Outer shadows: stronger drop + top white glow when raised, softer when pressed/active
-    let drop_alpha = ((1.0 - t * 0.25) * if enabled { 95.0 } else { 35.0 }) as u8;
-    let top_alpha = ((1.0 - t * 0.15) * if enabled { 155.0 } else { 70.0 }) as u8;
-    ui.painter().add(
-        Shadow {
-            offset: [0, (6.0 - t * 3.0) as i8],
-            blur: (12.0 - t * 4.0) as u8,
-            spread: 0,
-            color: Color32::from_rgba_unmultiplied(0, 0, 0, drop_alpha),
-        }
-        .as_shape(rect, cr),
-    );
-    ui.painter().add(
-        Shadow {
-            offset: [0, (-4.0 + t * 2.0) as i8],
-            blur: 8,
-            spread: 0,
-            color: Color32::from_rgba_unmultiplied(255, 255, 255, top_alpha),
-        }
-        .as_shape(rect, cr),
-    );
-
-    let bg = if !enabled {
-        Color32::from_rgb(0xDF, 0xDF, 0xDF)
-    } else if t > 0.5 {
-        Color32::from_rgb(0xE0, 0xE0, 0xE0)
-    } else if resp.hovered() {
-        Color32::from_rgb(0xF0, 0xF0, 0xF0)
-    } else {
-        Color32::from_rgb(0xEA, 0xEA, 0xEA)
-    };
-    ui.painter().rect_filled(rect, cr, bg);
-
-    // Inset top/bottom bevel lines to mimic CSS inset box-shadows
-    let inset_x = rect.left() + 8.0..=rect.right() - 8.0;
-    let top_bevel = if t > 0.5 {
-        Color32::from_rgba_unmultiplied(0, 0, 0, 58)
-    } else {
-        Color32::from_rgba_unmultiplied(255, 255, 255, 195)
-    };
-    let bot_bevel = if t > 0.5 {
-        Color32::from_rgba_unmultiplied(255, 255, 255, 190)
-    } else {
-        Color32::from_rgba_unmultiplied(0, 0, 0, 48)
-    };
-    ui.painter().line_segment(
-        [
-            egui::pos2(*inset_x.start(), rect.top() + 1.5),
-            egui::pos2(*inset_x.end(), rect.top() + 1.5),
-        ],
-        Stroke::new(1.5_f32, top_bevel),
-    );
-    ui.painter().line_segment(
-        [
-            egui::pos2(*inset_x.start(), rect.bottom() - 1.5),
-            egui::pos2(*inset_x.end(), rect.bottom() - 1.5),
-        ],
-        Stroke::new(1.5_f32, bot_bevel),
-    );
+    let raised = (1.0 - t) * if enabled { 1.0 } else { 0.4 };
+    soft_shadow(ui, rect, cr, 4, 10, raised);
+    ui.painter()
+        .add(inset_shape(rect, cr, SOFT_BG, 4.0, 12.0, t));
 
     let text_color = if !enabled {
         TEXT_MUTED
-    } else if pressed {
-        Color32::from_rgba_unmultiplied(0, 0, 0, 115)
-    } else if active && danger {
-        DANGER
-    } else if active {
-        ACCENT
     } else if danger {
         DANGER
+    } else if pressed {
+        Color32::from_rgb(0x66, 0x66, 0x66)
+    } else if active {
+        ACCENT
     } else {
-        Color32::from_rgba_unmultiplied(0, 0, 0, 225)
+        Color32::from_rgb(0x09, 0x09, 0x09)
     };
-    let text_size = if pressed { 12.0_f32 } else { font_size };
     ui.painter().text(
-        rect.center() + egui::vec2(0.0, if pressed || active { 0.5 } else { 0.0 }),
+        rect.center(),
         egui::Align2::CENTER_CENTER,
         label,
-        egui::FontId::proportional(text_size),
+        font,
         text_color,
     );
 
@@ -240,6 +261,82 @@ fn neu_button(
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
     resp
+}
+
+fn soft_search(ui: &mut egui::Ui, text: &mut String) -> egui::Response {
+    let id = egui::Id::new("search_input");
+    let (rect, area) = ui.allocate_exact_size(egui::vec2(240.0, 40.0), egui::Sense::click());
+    if area.clicked() {
+        ui.memory_mut(|m| m.request_focus(id));
+    }
+
+    let focused = ui.memory(|m| m.has_focus(id));
+    let t = ui
+        .ctx()
+        .animate_bool_with_time(id.with("focus"), focused, 0.5);
+    let cr = CornerRadius::same(10);
+    soft_shadow(ui, rect, cr, 5, 17, 1.0 - t);
+    ui.painter()
+        .add(inset_shape(rect, cr, SOFT_BG, 5.0, 17.0, t));
+
+    ui.put(
+        rect.shrink(10.0),
+        egui::TextEdit::singleline(text)
+            .id(id)
+            .frame(egui::Frame::NONE)
+            .font(egui::TextStyle::Monospace)
+            .desired_width(f32::INFINITY)
+            .vertical_align(egui::Align::Center)
+            .hint_text("Search applications"),
+    )
+}
+
+fn soft_radio(ui: &mut egui::Ui, checked: &mut bool) {
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(24.0, 24.0), egui::Sense::click());
+    if resp.clicked() {
+        *checked = !*checked;
+    }
+    let t = ui.ctx().animate_bool_with_time(resp.id, *checked, 0.5);
+    let cr = CornerRadius::same(12);
+
+    for (o, color) in [
+        (-5, Color32::from_rgba_unmultiplied(255, 255, 255, 128)),
+        (5, Color32::from_rgba_unmultiplied(0, 0, 70, 31)),
+    ] {
+        let shadow = Shadow {
+            offset: [o, o],
+            blur: 7,
+            spread: 0,
+            color,
+        };
+        ui.painter().add(shadow.as_shape(rect, cr));
+    }
+    ui.painter()
+        .rect_filled(rect, cr, Color32::from_rgb(0xEC, 0xEC, 0xEC));
+    ui.painter().add(inset_shape(
+        rect.shrink(4.0),
+        CornerRadius::same(8),
+        SOFT_BG,
+        3.0,
+        7.0,
+        t,
+    ));
+
+    let grey = Color32::from_rgb(0x7A, 0x7A, 0x7A);
+    let green = Color32::from_rgb(0x15, 0xE3, 0x8A);
+    let c = rect.center();
+    ui.painter().add(egui::Shape::line(
+        vec![
+            c + egui::vec2(-3.5, 0.0),
+            c + egui::vec2(-1.0, 2.5),
+            c + egui::vec2(4.0, -3.0),
+        ],
+        Stroke::new(2.0_f32, grey.lerp_to_gamma(green, t)),
+    ));
+
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
 }
 
 fn neu_well() -> egui::Frame {
@@ -254,7 +351,10 @@ fn bar_frame(bottom: bool) -> egui::Frame {
     egui::Frame::new()
         .fill(BG)
         .inner_margin(Margin::symmetric(16, 12))
-        .stroke(Stroke::new(1.0_f32, if bottom { HIGHLIGHT } else { HAIRLINE }))
+        .stroke(Stroke::new(
+            1.0_f32,
+            if bottom { HIGHLIGHT } else { HAIRLINE },
+        ))
 }
 
 fn source_dot(source: AppSource) -> Color32 {
@@ -278,6 +378,14 @@ enum SortBy {
     SizeDesc,
 }
 
+#[derive(Clone)]
+struct PendingUninstall {
+    names: Vec<String>,
+    user_cmd: String,
+    root_cmd: String,
+    apt_preview: Option<String>,
+}
+
 pub struct SwlistApp {
     apps: Vec<AppEntry>,
     search: String,
@@ -286,9 +394,11 @@ pub struct SwlistApp {
     sort_by: SortBy,
     page: usize,
     active_idx: Option<usize>,
+    fade: f32,
     active_leftovers: Vec<String>,
     mode: UninstallMode,
     status: String,
+    confirm: Option<PendingUninstall>,
     pkexec_rx: Option<Receiver<Result<String, String>>>,
     update_rx: Option<Receiver<String>>,
 }
@@ -303,9 +413,11 @@ impl Default for SwlistApp {
             sort_by: SortBy::Name,
             page: 0,
             active_idx: None,
+            fade: 1.0,
             active_leftovers: Vec::new(),
             mode: UninstallMode::Remove,
             status: String::new(),
+            confirm: None,
             pkexec_rx: None,
             update_rx: None,
         }
@@ -362,19 +474,9 @@ impl SwlistApp {
                             self.refresh();
                             self.status = "List refreshed".into();
                         }
-                        neu_well().show(ui, |ui| {
-                            if ui
-                                .add(
-                                    egui::TextEdit::singleline(&mut self.search)
-                                        .desired_width(240.0)
-                                        .frame(egui::Frame::NONE)
-                                        .hint_text("Search applications"),
-                                )
-                                .changed()
-                            {
-                                self.page = 0;
-                            }
-                        });
+                        if soft_search(ui, &mut self.search).changed() {
+                            self.page = 0;
+                        }
                     });
                 });
             });
@@ -400,7 +502,11 @@ impl SwlistApp {
 
         egui::Panel::left("sidebar")
             .exact_size(196.0)
-            .frame(egui::Frame::new().fill(BG).inner_margin(Margin::symmetric(12, 12)))
+            .frame(
+                egui::Frame::new()
+                    .fill(BG)
+                    .inner_margin(Margin::symmetric(12, 12)),
+            )
             .show_inside(ui, |ui| {
                 ui.label(
                     egui::RichText::new("Sources")
@@ -483,19 +589,19 @@ impl SwlistApp {
                     {
                         self.mode = UninstallMode::Remove;
                     }
-                    if neu_button(
-                        ui,
-                        "Purge",
-                        self.mode == UninstallMode::Purge,
-                        !busy,
-                        true,
-                    )
-                    .clicked()
+                    if neu_button(ui, "Purge", self.mode == UninstallMode::Purge, !busy, true)
+                        .clicked()
                     {
                         self.mode = UninstallMode::Purge;
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if neu_button(ui, "Clear", false, has_cmd && !busy, false).clicked() {
+                        let selected_count = self.apps.iter().filter(|a| a.selected).count();
+                        let clear_label = if selected_count > 0 {
+                            format!("Clear ({selected_count})")
+                        } else {
+                            "Clear".into()
+                        };
+                        if neu_button(ui, &clear_label, false, has_cmd && !busy, false).clicked() {
                             for app in &mut self.apps {
                                 app.selected = false;
                             }
@@ -522,13 +628,19 @@ impl SwlistApp {
                     }
                     let is_purge = self.mode == UninstallMode::Purge;
                     if neu_button(ui, "Run (pkexec)", busy, has_cmd && !busy, is_purge).clicked() {
-                        let (tx, rx) = mpsc::channel();
-                        let job_cmd = cmd.to_owned();
-                        thread::spawn(move || {
-                            let _ = tx.send(backend::run_pkexec(&job_cmd));
+                        let selected: Vec<&AppEntry> =
+                            self.apps.iter().filter(|a| a.selected).collect();
+                        let (user_cmd, root_cmd) =
+                            backend::build_uninstall_parts(&selected, self.mode);
+                        self.confirm = Some(PendingUninstall {
+                            names: selected
+                                .iter()
+                                .map(|a| format!("{} ({})", a.name, a.source.label()))
+                                .collect(),
+                            user_cmd,
+                            root_cmd,
+                            apt_preview: backend::preview_apt(&selected, self.mode),
                         });
-                        self.pkexec_rx = Some(rx);
-                        self.status = "Running via pkexec...".into();
                     }
                     if neu_button(ui, "Terminal", false, has_cmd && !busy, false).clicked() {
                         match backend::run_in_terminal(cmd) {
@@ -577,6 +689,15 @@ impl SwlistApp {
                     return;
                 };
 
+                // Capped step: a slow frame must not skip the whole animation.
+                let dt = ui.input(|i| i.stable_dt).min(1.0 / 30.0);
+                self.fade = (self.fade + dt / 0.35).min(1.0);
+                if self.fade < 1.0 {
+                    ui.ctx().request_repaint();
+                }
+                let t = egui::emath::easing::cubic_out(self.fade);
+                ui.multiply_opacity(t);
+                ui.add_space((1.0 - t) * 24.0);
                 egui::ScrollArea::vertical()
                     .id_salt("detail_scroll")
                     .show(ui, |ui| {
@@ -584,7 +705,7 @@ impl SwlistApp {
                         show_neu_card(ui, 50, 28, false, 14, 32, |ui| {
                             ui.set_min_width(ui.available_width());
                             ui.horizontal(|ui| {
-                                ui.checkbox(&mut app.selected, "");
+                                soft_radio(ui, &mut app.selected);
                                 ui.label(
                                     egui::RichText::new(&app.name)
                                         .size(22.0)
@@ -723,10 +844,12 @@ impl eframe::App for SwlistApp {
                 Ok(Err(err)) => {
                     self.status = format!("Error:\n{err}");
                     self.pkexec_rx = None;
+                    self.refresh();
                 }
                 Err(TryRecvError::Disconnected) => {
                     self.status = "Error: uninstall thread stopped unexpectedly.".into();
                     self.pkexec_rx = None;
+                    self.refresh();
                 }
                 Err(TryRecvError::Empty) => ui.ctx().request_repaint(),
             }
@@ -746,6 +869,10 @@ impl eframe::App for SwlistApp {
         }
 
         let busy = self.pkexec_rx.is_some();
+        if busy && ui.input(|i| i.viewport().close_requested()) {
+            ui.ctx().send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.status = "Uninstall still running. Wait until it finishes.".into();
+        }
         let checking_update = self.update_rx.is_some();
         let cmd = self.selected_cmd();
 
@@ -789,7 +916,11 @@ impl eframe::App for SwlistApp {
         let mut clicked_idx = None;
         egui::Panel::left("app_list_pane")
             .exact_size(390.0)
-            .frame(egui::Frame::new().fill(BG).inner_margin(Margin::symmetric(12, 12)))
+            .frame(
+                egui::Frame::new()
+                    .fill(BG)
+                    .inner_margin(Margin::symmetric(12, 12)),
+            )
             .show_inside(ui, |ui| {
                 ui.horizontal(|ui| {
                     if neu_button(ui, "<", false, self.page > 0, false).clicked() {
@@ -826,69 +957,85 @@ impl eframe::App for SwlistApp {
                 egui::ScrollArea::vertical()
                     .id_salt("apps_scroll")
                     .show(ui, |ui| {
-                        for &i in &filtered[start..end] {
-                            let app = &mut self.apps[i];
-                            neu_card(app.selected).show(ui, |ui| {
-                                ui.horizontal(|ui| {
-                                    ui.checkbox(&mut app.selected, "");
-                                    let name_resp = ui.add(
-                                        egui::Label::new(
-                                            egui::RichText::new(&app.name)
-                                                .size(14.0)
-                                                .color(TEXT_PRIMARY),
-                                        )
-                                        .truncate()
-                                        .sense(egui::Sense::click()),
-                                    );
-                                    if name_resp.clicked() {
+                        egui::Frame::new()
+                            .inner_margin(Margin::same(16))
+                            .show(ui, |ui| {
+                                for &i in &filtered[start..end] {
+                                    let app = &mut self.apps[i];
+                                    let builder = egui::UiBuilder::new()
+                                        .id_salt(i)
+                                        .sense(egui::Sense::click());
+                                    let card = ui.scope_builder(builder, |ui| {
+                                        ui.style_mut().interaction.selectable_labels = false;
+                                        show_neu_card(ui, 28, 16, app.selected, 6, 20, |ui| {
+                                            ui.horizontal(|ui| {
+                                                soft_radio(ui, &mut app.selected);
+                                                ui.add(
+                                                    egui::Label::new(
+                                                        egui::RichText::new(&app.name)
+                                                            .size(14.0)
+                                                            .color(TEXT_PRIMARY),
+                                                    )
+                                                    .truncate(),
+                                                );
+                                                ui.with_layout(
+                                                    egui::Layout::right_to_left(
+                                                        egui::Align::Center,
+                                                    ),
+                                                    |ui| {
+                                                        ui.label(
+                                                            egui::RichText::new(&app.size)
+                                                                .monospace()
+                                                                .size(12.0)
+                                                                .color(TEXT_SECONDARY),
+                                                        );
+                                                    },
+                                                );
+                                            });
+                                            ui.horizontal(|ui| {
+                                                ui.add_space(28.0);
+                                                ui.label(
+                                                    egui::RichText::new(app.source.label())
+                                                        .size(11.0)
+                                                        .color(source_dot(app.source)),
+                                                );
+                                                ui.label(
+                                                    egui::RichText::new(&app.version)
+                                                        .monospace()
+                                                        .size(11.0)
+                                                        .color(TEXT_MUTED),
+                                                );
+                                            });
+                                            if !app.desc.is_empty() {
+                                                ui.horizontal(|ui| {
+                                                    ui.add_space(28.0);
+                                                    ui.add(
+                                                        egui::Label::new(
+                                                            egui::RichText::new(&app.desc)
+                                                                .size(12.0)
+                                                                .color(TEXT_SECONDARY),
+                                                        )
+                                                        .truncate(),
+                                                    );
+                                                });
+                                            }
+                                        });
+                                    });
+                                    if card
+                                        .response
+                                        .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                        .clicked()
+                                    {
                                         clicked_idx = Some(i);
                                     }
-                                    ui.with_layout(
-                                        egui::Layout::right_to_left(egui::Align::Center),
-                                        |ui| {
-                                            ui.label(
-                                                egui::RichText::new(&app.size)
-                                                    .monospace()
-                                                    .size(12.0)
-                                                    .color(TEXT_SECONDARY),
-                                            );
-                                        },
-                                    );
-                                });
-                                ui.horizontal(|ui| {
-                                    ui.add_space(28.0);
-                                    ui.label(
-                                        egui::RichText::new(app.source.label())
-                                            .size(11.0)
-                                            .color(source_dot(app.source)),
-                                    );
-                                    ui.label(
-                                        egui::RichText::new(&app.version)
-                                            .monospace()
-                                            .size(11.0)
-                                            .color(TEXT_MUTED),
-                                    );
-                                });
-                                if !app.desc.is_empty() {
-                                    ui.horizontal(|ui| {
-                                        ui.add_space(28.0);
-                                        ui.add(
-                                            egui::Label::new(
-                                                egui::RichText::new(&app.desc)
-                                                    .size(12.0)
-                                                    .color(TEXT_SECONDARY),
-                                            )
-                                            .truncate(),
-                                        );
-                                    });
+                                    ui.add_space(16.0);
                                 }
                             });
-                            ui.add_space(4.0);
-                        }
                     });
             });
 
-        if let Some(i) = clicked_idx {
+        if let Some(i) = clicked_idx.filter(|&i| self.active_idx != Some(i)) {
+            self.fade = 0.0;
             self.active_idx = Some(i);
             if let Some(app) = self.apps.get_mut(i) {
                 if app.deps.is_empty() && app.source != AppSource::Opt {
@@ -898,5 +1045,54 @@ impl eframe::App for SwlistApp {
             }
         }
         self.render_detail_pane(ui);
+
+        if let Some(pending) = self.confirm.clone() {
+            let mut start = false;
+            let mut cancel = false;
+            egui::Window::new("Confirm uninstall")
+                .collapsible(false)
+                .resizable(false)
+                .show(ui.ctx(), |ui| {
+                    ui.label(format!("{} app(s) selected:", pending.names.len()));
+                    egui::ScrollArea::vertical()
+                        .id_salt("confirm_names")
+                        .max_height(120.0)
+                        .show(ui, |ui| {
+                            for name in &pending.names {
+                                ui.label(egui::RichText::new(name).monospace().size(11.0));
+                            }
+                        });
+                    if let Some(preview) = &pending.apt_preview {
+                        ui.add_space(6.0);
+                        ui.label("APT dry-run (apt -s):");
+                        egui::ScrollArea::vertical()
+                            .id_salt("confirm_apt_preview")
+                            .max_height(200.0)
+                            .show(ui, |ui| {
+                                ui.label(egui::RichText::new(preview).monospace().size(11.0));
+                            });
+                    }
+                    ui.add_space(8.0);
+                    ui.horizontal(|ui| {
+                        if neu_button(ui, "Confirm", false, true, true).clicked() {
+                            start = true;
+                        }
+                        if neu_button(ui, "Cancel", false, true, false).clicked() {
+                            cancel = true;
+                        }
+                    });
+                });
+            if start {
+                let (tx, rx) = mpsc::channel();
+                thread::spawn(move || {
+                    let _ = tx.send(backend::run_uninstall(&pending.user_cmd, &pending.root_cmd));
+                });
+                self.pkexec_rx = Some(rx);
+                self.confirm = None;
+                self.status = "Uninstalling...".into();
+            } else if cancel {
+                self.confirm = None;
+            }
+        }
     }
 }

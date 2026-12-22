@@ -25,7 +25,9 @@ fn format_kb(raw: &str) -> String {
 
 pub fn parse_size_kb(s: &str) -> u64 {
     let t = s.trim().to_uppercase();
-    let split = t.find(|c: char| !c.is_ascii_digit() && c != '.').unwrap_or(t.len());
+    let split = t
+        .find(|c: char| !c.is_ascii_digit() && c != '.')
+        .unwrap_or(t.len());
     let Ok(val) = t[..split].parse::<f64>() else {
         return 0;
     };
@@ -156,6 +158,13 @@ fn load_flatpak() -> Vec<AppEntry> {
         .collect()
 }
 
+fn is_apt_owned(path: &str) -> bool {
+    Command::new("dpkg-query")
+        .args(["-S", path])
+        .output()
+        .is_ok_and(|o| o.status.success())
+}
+
 fn load_opt() -> Vec<AppEntry> {
     let Ok(entries) = fs::read_dir("/opt") else {
         return Vec::new();
@@ -169,6 +178,9 @@ fn load_opt() -> Vec<AppEntry> {
             }
             let name = e.file_name().to_string_lossy().into_owned();
             let id = path.to_string_lossy().into_owned();
+            if is_apt_owned(&id) {
+                return None;
+            }
             let size = run_cmd("du", &["-sh", &id])
                 .and_then(|out| out.split_whitespace().next().map(str::to_owned))
                 .unwrap_or_else(|| "-".into());
@@ -265,11 +277,10 @@ fn build_leftover_cmd_with_home(paths: &[String], home: &str) -> String {
     }
 }
 
-pub fn build_uninstall_cmd(selected: &[&AppEntry], mode: UninstallMode) -> String {
+fn partition_selected(selected: &[&AppEntry]) -> (Vec<String>, Vec<String>, Vec<String>) {
     let mut apt = Vec::new();
     let mut flatpak = Vec::new();
     let mut opt = Vec::new();
-
     for app in selected {
         match app.source {
             AppSource::Apt => apt.push(shell_quote(&app.id)),
@@ -280,25 +291,40 @@ pub fn build_uninstall_cmd(selected: &[&AppEntry], mode: UninstallMode) -> Strin
             AppSource::Opt => {}
         }
     }
+    (apt, flatpak, opt)
+}
 
-    let mut parts = Vec::new();
-    if !apt.is_empty() {
-        let joined = apt.join(" ");
-        match mode {
-            UninstallMode::Remove => parts.push(format!("sudo apt remove -y {joined}")),
-            UninstallMode::Purge => {
-                parts.push(format!("sudo apt purge --auto-remove -y {joined}"))
-            }
-        }
+fn apt_cmd(apt: &[String], mode: UninstallMode, yes: bool) -> Option<String> {
+    if apt.is_empty() {
+        return None;
     }
-    if !flatpak.is_empty() {
-        let joined = flatpak.join(" ");
-        match mode {
-            UninstallMode::Remove => parts.push(format!("flatpak uninstall -y {joined}")),
-            UninstallMode::Purge => {
-                parts.push(format!("flatpak uninstall -y --delete-data {joined}"))
-            }
-        }
+    let y = if yes { " -y" } else { "" };
+    let joined = apt.join(" ");
+    Some(match mode {
+        UninstallMode::Remove => format!("apt remove{y} {joined}"),
+        UninstallMode::Purge => format!("apt purge --auto-remove{y} {joined}"),
+    })
+}
+
+fn flatpak_cmd(flatpak: &[String], mode: UninstallMode) -> Option<String> {
+    if flatpak.is_empty() {
+        return None;
+    }
+    let joined = flatpak.join(" ");
+    Some(match mode {
+        UninstallMode::Remove => format!("flatpak uninstall -y {joined}"),
+        UninstallMode::Purge => format!("flatpak uninstall -y --delete-data {joined}"),
+    })
+}
+
+pub fn build_uninstall_cmd(selected: &[&AppEntry], mode: UninstallMode) -> String {
+    let (apt, flatpak, opt) = partition_selected(selected);
+    let mut parts = Vec::new();
+    if let Some(cmd) = apt_cmd(&apt, mode, false) {
+        parts.push(format!("sudo {cmd}"));
+    }
+    if let Some(cmd) = flatpak_cmd(&flatpak, mode) {
+        parts.push(cmd);
     }
     if !opt.is_empty() {
         parts.push(format!("sudo rm -rf {}", opt.join(" ")));
@@ -306,25 +332,69 @@ pub fn build_uninstall_cmd(selected: &[&AppEntry], mode: UninstallMode) -> Strin
     parts.join(" && ")
 }
 
-pub fn run_pkexec(cmd: &str) -> Result<String, String> {
-    let root_cmd = cmd
-        .strip_prefix("sudo ")
-        .unwrap_or(cmd)
-        .replace("&& sudo ", "&& ");
-    let out = Command::new("pkexec")
-        .args(["sh", "-c", &root_cmd])
-        .output()
-        .map_err(|e| format!("Failed to start pkexec: {e}"))?;
-    let mut log = String::from_utf8_lossy(&out.stdout).into_owned();
+// Returns (user_cmd, root_cmd). Flatpak stays unprivileged so --user and --delete-data hit real $HOME.
+pub fn build_uninstall_parts(selected: &[&AppEntry], mode: UninstallMode) -> (String, String) {
+    let (apt, flatpak, opt) = partition_selected(selected);
+    let user_cmd = flatpak_cmd(&flatpak, mode).unwrap_or_default();
+    let mut root_parts = Vec::new();
+    if let Some(cmd) = apt_cmd(&apt, mode, true) {
+        root_parts.push(cmd);
+    }
+    if !opt.is_empty() {
+        root_parts.push(format!("rm -rf {}", opt.join(" ")));
+    }
+    (user_cmd, root_parts.join(" && "))
+}
+
+pub fn preview_apt(selected: &[&AppEntry], mode: UninstallMode) -> Option<String> {
+    let raw_ids: Vec<&str> = selected
+        .iter()
+        .filter(|a| a.source == AppSource::Apt)
+        .map(|a| a.id.as_str())
+        .collect();
+    if raw_ids.is_empty() {
+        return None;
+    }
+    let mut args = vec!["-s"];
+    match mode {
+        UninstallMode::Remove => args.push("remove"),
+        UninstallMode::Purge => {
+            args.push("purge");
+            args.push("--auto-remove");
+        }
+    }
+    args.extend(raw_ids);
+    let out = Command::new("apt").args(&args).output().ok()?;
+    let mut text = String::from_utf8_lossy(&out.stdout).into_owned();
     let err = String::from_utf8_lossy(&out.stderr);
     if !err.is_empty() {
-        log.push_str(&err);
+        text.push_str(&err);
     }
-    if out.status.success() {
-        Ok(log)
-    } else {
-        Err(log)
+    Some(text)
+}
+
+pub fn run_uninstall(user_cmd: &str, root_cmd: &str) -> Result<String, String> {
+    let mut log = String::new();
+    for (bin, cmd) in [("sh", user_cmd), ("pkexec", root_cmd)] {
+        if cmd.is_empty() {
+            continue;
+        }
+        let args = if bin == "pkexec" {
+            vec!["sh", "-c", cmd]
+        } else {
+            vec!["-c", cmd]
+        };
+        let out = Command::new(bin)
+            .args(&args)
+            .output()
+            .map_err(|e| format!("Failed to start {bin}: {e}"))?;
+        log.push_str(&String::from_utf8_lossy(&out.stdout));
+        log.push_str(&String::from_utf8_lossy(&out.stderr));
+        if !out.status.success() {
+            return Err(log);
+        }
     }
+    Ok(log)
 }
 
 pub fn run_in_terminal(cmd: &str) -> Result<(), String> {
@@ -390,11 +460,20 @@ mod tests {
 
         assert_eq!(
             build_uninstall_cmd(&list, UninstallMode::Remove),
-            "sudo apt remove -y 'vlc' && flatpak uninstall -y 'org.gimp.GIMP' && sudo rm -rf '/opt/google'"
+            "sudo apt remove 'vlc' && flatpak uninstall -y 'org.gimp.GIMP' && sudo rm -rf '/opt/google'"
         );
         assert_eq!(
             build_uninstall_cmd(&list, UninstallMode::Purge),
-            "sudo apt purge --auto-remove -y 'vlc' && flatpak uninstall -y --delete-data 'org.gimp.GIMP' && sudo rm -rf '/opt/google'"
+            "sudo apt purge --auto-remove 'vlc' && flatpak uninstall -y --delete-data 'org.gimp.GIMP' && sudo rm -rf '/opt/google'"
+        );
+        let (user_cmd, root_cmd) = build_uninstall_parts(&list, UninstallMode::Purge);
+        assert_eq!(
+            user_cmd,
+            "flatpak uninstall -y --delete-data 'org.gimp.GIMP'"
+        );
+        assert_eq!(
+            root_cmd,
+            "apt purge --auto-remove -y 'vlc' && rm -rf '/opt/google'"
         );
     }
 
@@ -427,4 +506,3 @@ mod tests {
         assert_eq!(parse_latest_tag("{}"), None);
     }
 }
-
