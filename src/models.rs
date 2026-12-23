@@ -21,6 +21,7 @@ pub enum UninstallMode {
     Purge,
 }
 
+#[derive(Clone)]
 pub struct AppEntry {
     pub name: String,
     pub id: String,

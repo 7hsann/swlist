@@ -45,15 +45,6 @@ fn shell_quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', "'\\''"))
 }
 
-pub fn load_apps() -> Vec<AppEntry> {
-    let mut apps = Vec::new();
-    apps.extend(load_apt());
-    apps.extend(load_flatpak());
-    apps.extend(load_opt());
-    apps.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
-    apps
-}
-
 fn load_desktop_ids() -> HashSet<String> {
     let mut ids = HashSet::new();
     let mut dirs = vec!["/usr/share/applications".to_string()];
@@ -89,7 +80,7 @@ fn load_desktop_ids() -> HashSet<String> {
     ids
 }
 
-fn load_apt() -> Vec<AppEntry> {
+pub fn load_apt() -> Vec<AppEntry> {
     let Some(manual_out) = run_cmd("apt-mark", &["showmanual"]) else {
         return Vec::new();
     };
@@ -127,7 +118,7 @@ fn load_apt() -> Vec<AppEntry> {
         .collect()
 }
 
-fn load_flatpak() -> Vec<AppEntry> {
+pub fn load_flatpak() -> Vec<AppEntry> {
     let Some(out) = run_cmd(
         "flatpak",
         &[
@@ -165,7 +156,7 @@ fn is_apt_owned(path: &str) -> bool {
         .is_ok_and(|o| o.status.success())
 }
 
-fn load_opt() -> Vec<AppEntry> {
+pub fn load_opt() -> Vec<AppEntry> {
     let Ok(entries) = fs::read_dir("/opt") else {
         return Vec::new();
     };
@@ -326,7 +317,7 @@ pub fn build_uninstall_cmd(selected: &[&AppEntry], mode: UninstallMode) -> Strin
     if let Some(cmd) = flatpak_cmd(&flatpak, mode) {
         parts.push(cmd);
     }
-    if !opt.is_empty() {
+    if !opt.is_empty() && mode == UninstallMode::Purge {
         parts.push(format!("sudo rm -rf {}", opt.join(" ")));
     }
     parts.join(" && ")
@@ -340,7 +331,7 @@ pub fn build_uninstall_parts(selected: &[&AppEntry], mode: UninstallMode) -> (St
     if let Some(cmd) = apt_cmd(&apt, mode, true) {
         root_parts.push(cmd);
     }
-    if !opt.is_empty() {
+    if !opt.is_empty() && mode == UninstallMode::Purge {
         root_parts.push(format!("rm -rf {}", opt.join(" ")));
     }
     (user_cmd, root_parts.join(" && "))
@@ -364,13 +355,36 @@ pub fn preview_apt(selected: &[&AppEntry], mode: UninstallMode) -> Option<String
         }
     }
     args.extend(raw_ids);
-    let out = Command::new("apt").args(&args).output().ok()?;
+    let out = Command::new("apt-get")
+    .env("LC_ALL", "C")
+    .args(&args)
+    .output()
+    .ok()?;
     let mut text = String::from_utf8_lossy(&out.stdout).into_owned();
     let err = String::from_utf8_lossy(&out.stderr);
     if !err.is_empty() {
         text.push_str(&err);
     }
     Some(text)
+}
+
+/// Package names that `apt -s` says will be removed.
+pub fn apt_removals(preview: &str) -> Vec<String> {
+    preview
+        .lines()
+        .filter_map(|l| l.strip_prefix("Remv ").or_else(|| l.strip_prefix("Purg ")))
+        .filter_map(|l| l.split([' ', ':']).next())
+        .map(str::to_owned)
+        .collect()
+}
+
+pub fn is_critical(pkg: &str) -> bool {
+    const CRITICAL: &[&str] = &[
+        "apt", "dpkg", "sudo", "systemd", "polkitd", "pkexec", "network-manager",
+        "xorg", "gdm3", "sddm", "lightdm", "gnome-shell", "plasma-desktop",
+        "ubuntu-desktop", "ubuntu-desktop-minimal", "ubuntu-minimal", "ubuntu-standard",
+    ];
+    CRITICAL.contains(&pkg) || pkg.starts_with("linux-image") || pkg.starts_with("linux-generic")
 }
 
 pub fn run_uninstall(user_cmd: &str, root_cmd: &str) -> Result<String, String> {
@@ -460,7 +474,7 @@ mod tests {
 
         assert_eq!(
             build_uninstall_cmd(&list, UninstallMode::Remove),
-            "sudo apt remove 'vlc' && flatpak uninstall -y 'org.gimp.GIMP' && sudo rm -rf '/opt/google'"
+            "sudo apt remove 'vlc' && flatpak uninstall -y 'org.gimp.GIMP'"
         );
         assert_eq!(
             build_uninstall_cmd(&list, UninstallMode::Purge),

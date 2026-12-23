@@ -1,209 +1,66 @@
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::thread;
 
-use eframe::egui::{self, Color32, CornerRadius, Margin, Shadow, Stroke, Visuals};
+use eframe::egui::{self, Color32, CornerRadius, Margin, Stroke, Visuals};
 
 use crate::backend;
 use crate::models::{AppEntry, AppSource, UninstallMode};
 
 const PAGE_SIZE: usize = 25;
-
-// Light Neumorphism palette matching Uiverse.io card (#e0e0e0 / #bebebe / #ffffff)
-const BG: Color32 = Color32::from_rgb(0xE0, 0xE0, 0xE0);
-const WELL: Color32 = Color32::from_rgb(0xD2, 0xD2, 0xD2);
-const SHADE: Color32 = Color32::from_rgb(0xBE, 0xBE, 0xBE);
-const HIGHLIGHT: Color32 = Color32::from_rgb(0xFF, 0xFF, 0xFF);
-const HAIRLINE: Color32 = Color32::from_rgb(0xCC, 0xCC, 0xCC);
-const TEXT_PRIMARY: Color32 = Color32::from_rgb(0x1E, 0x24, 0x2E);
-const TEXT_SECONDARY: Color32 = Color32::from_rgb(0x4B, 0x55, 0x63);
-const TEXT_MUTED: Color32 = Color32::from_rgb(0x6E, 0x6E, 0x6E);
-const ACCENT: Color32 = Color32::from_rgb(0x25, 0x63, 0xEB);
-const ACCENT_BG: Color32 = Color32::from_rgb(0xD8, 0xE4, 0xFC);
-const DANGER: Color32 = Color32::from_rgb(0xB9, 0x1C, 0x1C);
+const BG: Color32 = Color32::from_rgb(0x0E, 0x11, 0x24);
+const BORDER: Color32 = Color32::from_rgb(0x28, 0x30, 0x52);
+const TITLE: Color32 = Color32::from_rgb(0x4C, 0x9A, 0xFF);
+const SOURCE: Color32 = Color32::from_rgb(0x5E, 0xEA, 0xD4);
+const CARD: Color32 = Color32::from_rgb(0x17, 0x1E, 0x45);
+const WELL: Color32 = Color32::from_rgb(0x0A, 0x0F, 0x26);
+const SELECTED: Color32 = Color32::from_rgb(0x1E, 0x3A, 0x8A);
+const ACCENT: Color32 = Color32::from_rgb(0x2F, 0x6B, 0xFF);
+const TEXT_PRIMARY: Color32 = Color32::from_rgb(0xF1, 0xF4, 0xFF);
+const TEXT_SECONDARY: Color32 = Color32::from_rgb(0xC3, 0xCA, 0xE8);
+const TEXT_MUTED: Color32 = Color32::from_rgb(0x8E, 0x98, 0xC4);
+const DANGER: Color32 = Color32::from_rgb(0xFF, 0x6B, 0x81);
 
 pub fn apply_theme(ctx: &egui::Context) {
-    let mut v = Visuals::light();
+    let mut v = Visuals::dark();
     v.panel_fill = BG;
-    v.window_fill = BG;
+    v.window_fill = CARD;
     v.extreme_bg_color = WELL;
-    v.faint_bg_color = Color32::from_rgb(0xDF, 0xE4, 0xEC);
     v.override_text_color = Some(TEXT_PRIMARY);
-    v.selection.bg_fill = ACCENT_BG;
-    v.selection.stroke = Stroke::new(1.0_f32, ACCENT);
-    v.window_corner_radius = CornerRadius::same(16);
-    v.window_stroke = Stroke::new(1.0_f32, HIGHLIGHT);
-
-    let r = CornerRadius::same(10);
-    v.widgets.noninteractive.bg_fill = BG;
-    v.widgets.noninteractive.fg_stroke = Stroke::new(1.0_f32, TEXT_PRIMARY);
-    v.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, HAIRLINE);
-    v.widgets.noninteractive.corner_radius = r;
-
-    v.widgets.inactive.bg_fill = BG;
-    v.widgets.inactive.weak_bg_fill = BG;
-    v.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, HIGHLIGHT);
-    v.widgets.inactive.fg_stroke = Stroke::new(1.0_f32, TEXT_PRIMARY);
-    v.widgets.inactive.corner_radius = r;
-
-    v.widgets.hovered.bg_fill = Color32::from_rgb(0xEC, 0xF0, 0xF5);
-    v.widgets.hovered.weak_bg_fill = Color32::from_rgb(0xEC, 0xF0, 0xF5);
-    v.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, ACCENT);
-    v.widgets.hovered.fg_stroke = Stroke::new(1.0_f32, TEXT_PRIMARY);
-    v.widgets.hovered.corner_radius = r;
-
-    v.widgets.active.bg_fill = WELL;
-    v.widgets.active.weak_bg_fill = WELL;
-    v.widgets.active.bg_stroke = Stroke::new(1.0_f32, HAIRLINE);
-    v.widgets.active.fg_stroke = Stroke::new(1.0_f32, ACCENT);
-    v.widgets.active.corner_radius = r;
-
+    v.selection.bg_fill = SELECTED;
+    v.selection.stroke = Stroke::new(1.0_f32, TEXT_PRIMARY);
+    v.window_stroke = Stroke::new(1.0_f32, BORDER);
+    v.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, BORDER);
     ctx.set_visuals(v);
+
     let mut style = (*ctx.global_style()).clone();
     style.spacing.item_spacing = egui::vec2(8.0, 8.0);
-    style.spacing.button_padding = egui::vec2(10.0, 6.0);
     style.spacing.interact_size.y = 32.0;
+    #[cfg(debug_assertions)]
+    {
+        style.debug.warn_if_rect_changes_id = false;
+    }
     ctx.set_global_style(style);
+}
+
+fn flat(fill: Color32) -> egui::Frame {
+    egui::Frame::new()
+        .fill(fill)
+        .corner_radius(CornerRadius::same(8))
+        .stroke(Stroke::new(1.0_f32, BORDER))
 }
 
 fn show_neu_card<R>(
     ui: &mut egui::Ui,
-    radius: u8,
+    _radius: u8,
     padding: i8,
-    selected: bool,
-    shadow_offset: i8,
-    shadow_blur: u8,
+    _selected: bool,
+    _shadow_offset: i8,
+    _shadow_blur: u8,
     add_contents: impl FnOnce(&mut egui::Ui) -> R,
 ) -> egui::InnerResponse<R> {
-    let dark_idx = ui.painter().add(egui::Shape::Noop);
-    let light_idx = ui.painter().add(egui::Shape::Noop);
-    let face_idx = ui.painter().add(egui::Shape::Noop);
-    let cr = CornerRadius::same(radius);
-    let inner = egui::Frame::new()
-        .corner_radius(cr)
+    egui::Frame::new()
         .inner_margin(Margin::same(padding))
-        .show(ui, add_contents);
-
-    let rect = inner.response.rect;
-    for (idx, o, color) in [
-        (dark_idx, shadow_offset, SHADE),
-        (light_idx, -shadow_offset, HIGHLIGHT),
-    ] {
-        let shadow = Shadow {
-            offset: [o, o],
-            blur: shadow_blur,
-            spread: 0,
-            color,
-        };
-        ui.painter().set(idx, shadow.as_shape(rect, cr));
-    }
-    let id = inner.response.id.with("pressed");
-    let t = ui.ctx().animate_bool_with_time(id, selected, 0.5);
-    ui.painter()
-        .set(face_idx, inset_shape(rect, cr, BG, 5.0, 16.0, t));
-    inner
-}
-
-const SOFT_BG: Color32 = Color32::from_rgb(0xE8, 0xE8, 0xE8);
-const SOFT_SHADE: Color32 = Color32::from_rgb(0xC5, 0xC5, 0xC5);
-
-fn soft_shadow(
-    ui: &egui::Ui,
-    rect: egui::Rect,
-    cr: CornerRadius,
-    offset: i8,
-    blur: u8,
-    strength: f32,
-) {
-    for (o, color) in [(offset, SOFT_SHADE), (-offset, HIGHLIGHT)] {
-        let color = color.gamma_multiply(strength);
-        let shadow = Shadow {
-            offset: [o, o],
-            blur,
-            spread: 0,
-            color,
-        };
-        ui.painter().add(shadow.as_shape(rect, cr));
-    }
-}
-
-// egui has no CSS `inset` shadow: build the face as a mesh, shaded per vertex.
-fn inset_shape(
-    rect: egui::Rect,
-    cr: CornerRadius,
-    base: Color32,
-    offset: f32,
-    blur: f32,
-    strength: f32,
-) -> egui::Shape {
-    use std::f32::consts::FRAC_PI_2;
-    const RINGS: u32 = 8;
-    const STEPS: u32 = 8;
-
-    let radius = f32::from(cr.nw);
-    let shade = |p: egui::Pos2| {
-        // Distance outside the rounded rect after moving it by `shift`.
-        let cover = |shift: f32| {
-            let q = (p - rect.center() - egui::Vec2::splat(shift)).abs() - rect.size() / 2.0
-                + egui::Vec2::splat(radius);
-            let dist = q.max(egui::Vec2::ZERO).length() + q.x.max(q.y).min(0.0) - radius;
-            (0.5 + dist / blur).clamp(0.0, 1.0) * strength
-        };
-        base.lerp_to_gamma(HIGHLIGHT, cover(-offset))
-            .lerp_to_gamma(SOFT_SHADE, cover(offset))
-    };
-
-    let depth = (offset + blur / 2.0).min(rect.height() / 2.0);
-    let mut mesh = egui::Mesh::default();
-    let mut n = 0;
-    for ring in 0..=RINGS {
-        let d = depth * ring as f32 / RINGS as f32;
-        let r = (radius - d).max(0.0);
-        let core = rect.shrink(d + r);
-        let corners = [
-            core.right_bottom(),
-            core.left_bottom(),
-            core.left_top(),
-            core.right_top(),
-        ];
-        let mut points = Vec::new();
-        for (i, &c) in corners.iter().enumerate() {
-            let at = |s: u32| {
-                let a = FRAC_PI_2 * (i as f32 + s as f32 / STEPS as f32);
-                c + r * egui::vec2(a.cos(), a.sin())
-            };
-            points.extend((0..=STEPS).map(at));
-            let end = at(STEPS);
-            let next = corners[(i + 1) % 4] + (end - c);
-            points.extend((1..STEPS).map(|s| end.lerp(next, s as f32 / STEPS as f32)));
-        }
-        n = points.len() as u32;
-        for p in points {
-            mesh.colored_vertex(p, shade(p));
-        }
-        if ring > 0 {
-            for i in 0..n {
-                let j = (i + 1) % n;
-                let (out, inn) = ((ring - 1) * n, ring * n);
-                mesh.add_triangle(out + i, out + j, inn + i);
-                mesh.add_triangle(out + j, inn + j, inn + i);
-            }
-        }
-    }
-    mesh.colored_vertex(rect.center(), shade(rect.center()));
-    for i in 0..n {
-        mesh.add_triangle(RINGS * n + i, RINGS * n + (i + 1) % n, (RINGS + 1) * n);
-    }
-
-    // The thin outline smooths the mesh edge.
-    egui::Shape::Vec(vec![
-        egui::Shape::mesh(mesh),
-        egui::Shape::rect_stroke(
-            rect,
-            cr,
-            Stroke::new(1.0_f32, base),
-            egui::StrokeKind::Middle,
-        ),
-    ])
+        .show(ui, add_contents)
 }
 
 fn neu_button(
@@ -213,156 +70,46 @@ fn neu_button(
     enabled: bool,
     danger: bool,
 ) -> egui::Response {
-    let font = egui::FontId::proportional(13.0);
-    let text_width = ui
-        .painter()
-        .layout_no_wrap(label.to_owned(), font.clone(), TEXT_PRIMARY)
-        .size()
-        .x;
-    let sense = if enabled {
-        egui::Sense::click()
-    } else {
-        egui::Sense::hover()
-    };
-    let size = egui::vec2((text_width + 32.0).max(56.0), 32.0);
-    let (rect, resp) = ui.allocate_exact_size(size, sense);
-
-    let pressed = enabled && resp.is_pointer_button_down_on();
-    let t = ui
-        .ctx()
-        .animate_bool_with_time(resp.id, pressed || active, 0.3);
-    let cr = CornerRadius::same(8);
-
-    let raised = (1.0 - t) * if enabled { 1.0 } else { 0.4 };
-    soft_shadow(ui, rect, cr, 4, 10, raised);
-    ui.painter()
-        .add(inset_shape(rect, cr, SOFT_BG, 4.0, 12.0, t));
-
-    let text_color = if !enabled {
+    let color = if !enabled {
         TEXT_MUTED
     } else if danger {
         DANGER
-    } else if pressed {
-        Color32::from_rgb(0x66, 0x66, 0x66)
-    } else if active {
-        ACCENT
     } else {
-        Color32::from_rgb(0x09, 0x09, 0x09)
+        TEXT_PRIMARY
     };
-    ui.painter().text(
-        rect.center(),
-        egui::Align2::CENTER_CENTER,
-        label,
-        font,
-        text_color,
-    );
-
-    if enabled && resp.hovered() {
-        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    let button = egui::Button::new(egui::RichText::new(label).size(13.0).color(color))
+        .fill(Color32::TRANSPARENT)
+        .stroke(Stroke::NONE)
+        .min_size(egui::vec2(56.0, 32.0));
+    let resp = ui.add_enabled(enabled, button);
+    if active || resp.has_focus() {
+        ui.painter().hline(
+            resp.rect.x_range(),
+            resp.rect.bottom(),
+            Stroke::new(2.0_f32, ACCENT),
+        );
     }
-    resp
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
 fn soft_search(ui: &mut egui::Ui, text: &mut String) -> egui::Response {
-    let id = egui::Id::new("search_input");
-    let (rect, area) = ui.allocate_exact_size(egui::vec2(240.0, 40.0), egui::Sense::click());
-    if area.clicked() {
-        ui.memory_mut(|m| m.request_focus(id));
-    }
-
-    let focused = ui.memory(|m| m.has_focus(id));
-    let t = ui
-        .ctx()
-        .animate_bool_with_time(id.with("focus"), focused, 0.5);
-    let cr = CornerRadius::same(10);
-    soft_shadow(ui, rect, cr, 5, 17, 1.0 - t);
-    ui.painter()
-        .add(inset_shape(rect, cr, SOFT_BG, 5.0, 17.0, t));
-
-    ui.put(
-        rect.shrink(10.0),
+    ui.add_sized(
+        [ui.available_width(), 32.0],
         egui::TextEdit::singleline(text)
-            .id(id)
-            .frame(egui::Frame::NONE)
-            .font(egui::TextStyle::Monospace)
-            .desired_width(f32::INFINITY)
             .vertical_align(egui::Align::Center)
+            .frame(egui::Frame::NONE)
             .hint_text("Search applications"),
     )
 }
 
-fn soft_radio(ui: &mut egui::Ui, checked: &mut bool) {
-    let (rect, resp) = ui.allocate_exact_size(egui::vec2(24.0, 24.0), egui::Sense::click());
-    if resp.clicked() {
-        *checked = !*checked;
-    }
-    let t = ui.ctx().animate_bool_with_time(resp.id, *checked, 0.5);
-    let cr = CornerRadius::same(12);
-
-    for (o, color) in [
-        (-5, Color32::from_rgba_unmultiplied(255, 255, 255, 128)),
-        (5, Color32::from_rgba_unmultiplied(0, 0, 70, 31)),
-    ] {
-        let shadow = Shadow {
-            offset: [o, o],
-            blur: 7,
-            spread: 0,
-            color,
-        };
-        ui.painter().add(shadow.as_shape(rect, cr));
-    }
-    ui.painter()
-        .rect_filled(rect, cr, Color32::from_rgb(0xEC, 0xEC, 0xEC));
-    ui.painter().add(inset_shape(
-        rect.shrink(4.0),
-        CornerRadius::same(8),
-        SOFT_BG,
-        3.0,
-        7.0,
-        t,
-    ));
-
-    let grey = Color32::from_rgb(0x7A, 0x7A, 0x7A);
-    let green = Color32::from_rgb(0x15, 0xE3, 0x8A);
-    let c = rect.center();
-    ui.painter().add(egui::Shape::line(
-        vec![
-            c + egui::vec2(-3.5, 0.0),
-            c + egui::vec2(-1.0, 2.5),
-            c + egui::vec2(4.0, -3.0),
-        ],
-        Stroke::new(2.0_f32, grey.lerp_to_gamma(green, t)),
-    ));
-
-    if resp.hovered() {
-        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-    }
-}
-
 fn neu_well() -> egui::Frame {
-    egui::Frame::new()
-        .fill(WELL)
-        .corner_radius(CornerRadius::same(10))
-        .inner_margin(Margin::symmetric(10, 6))
-        .stroke(Stroke::new(1.0_f32, HAIRLINE))
+    flat(WELL).inner_margin(Margin::symmetric(10, 6))
 }
 
-fn bar_frame(bottom: bool) -> egui::Frame {
+fn bar_frame(_bottom: bool) -> egui::Frame {
     egui::Frame::new()
         .fill(BG)
         .inner_margin(Margin::symmetric(16, 12))
-        .stroke(Stroke::new(
-            1.0_f32,
-            if bottom { HIGHLIGHT } else { HAIRLINE },
-        ))
-}
-
-fn source_dot(source: AppSource) -> Color32 {
-    match source {
-        AppSource::Apt => Color32::from_rgb(0x25, 0x63, 0xEB),
-        AppSource::Flatpak => Color32::from_rgb(0x0D, 0x94, 0x88),
-        AppSource::Opt => Color32::from_rgb(0xB4, 0x53, 0x09),
-    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -394,39 +141,54 @@ pub struct SwlistApp {
     sort_by: SortBy,
     page: usize,
     active_idx: Option<usize>,
-    fade: f32,
     active_leftovers: Vec<String>,
     mode: UninstallMode,
     status: String,
     confirm: Option<PendingUninstall>,
     pkexec_rx: Option<Receiver<Result<String, String>>>,
     update_rx: Option<Receiver<String>>,
+    update_msg: String,
+    load_rx: Option<Receiver<Vec<AppEntry>>>,
+}
+
+fn spawn_load() -> Receiver<Vec<AppEntry>> {
+    let (tx, rx) = mpsc::channel();
+    for load in [backend::load_apt, backend::load_flatpak, backend::load_opt] {
+        let tx = tx.clone();
+        thread::spawn(move || {
+            let _ = tx.send(load());
+        });
+    }
+    rx
 }
 
 impl Default for SwlistApp {
     fn default() -> Self {
         Self {
-            apps: backend::load_apps(),
+            apps: Vec::new(),
+            load_rx: Some(spawn_load()),
             search: String::new(),
             filter: None,
             kind_filter: KindFilter::Main,
             sort_by: SortBy::Name,
             page: 0,
             active_idx: None,
-            fade: 1.0,
             active_leftovers: Vec::new(),
             mode: UninstallMode::Remove,
             status: String::new(),
             confirm: None,
             pkexec_rx: None,
             update_rx: None,
+            update_msg: String::new(),
         }
     }
 }
 
 impl SwlistApp {
     fn refresh(&mut self) {
-        self.apps = backend::load_apps();
+        self.apps.clear();
+        self.update_msg.clear();
+        self.load_rx = Some(spawn_load());
         self.active_idx = None;
         self.active_leftovers.clear();
         self.page = 0;
@@ -454,28 +216,42 @@ impl SwlistApp {
                                 .strong(),
                         );
                         ui.label(
-                            egui::RichText::new(format!("{} installed apps", self.apps.len()))
+                            egui::RichText::new(
+                                if self.load_rx.is_some() {
+                                    "Loading...".to_owned()
+                                } else {
+                                    format!("{} installed apps", self.apps.len())
+                                }
+                            )
                                 .size(12.0)
                                 .color(TEXT_MUTED),
                         );
                     });
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if neu_button(ui, "Update", checking_update, !checking_update, false)
-                            .clicked()
-                        {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
+                        let update = neu_button(ui, "Update", checking_update, !checking_update, false);
+                        // painted, not laid out, so the header never grows
+                        if let Some(line) = self.update_msg.lines().next() {
+                            ui.painter().text(
+                                update.rect.right_bottom() + egui::vec2(0.0, 2.0),
+                                egui::Align2::RIGHT_TOP,
+                                line,
+                                egui::FontId::proportional(11.0),
+                                TEXT_MUTED,
+                            );
+                        }
+                        if !self.update_msg.is_empty() {
+                            update.clone().on_hover_text(self.update_msg.as_str());
+                        }
+                        if update.clicked() {
                             let (tx, rx) = mpsc::channel();
                             thread::spawn(move || {
                                 let _ = tx.send(backend::check_update());
                             });
                             self.update_rx = Some(rx);
-                            self.status = "Checking GitHub releases...".into();
+                            self.update_msg = "Checking GitHub releases...".into();
                         }
                         if neu_button(ui, "Refresh", false, !busy, false).clicked() {
                             self.refresh();
-                            self.status = "List refreshed".into();
-                        }
-                        if soft_search(ui, &mut self.search).changed() {
-                            self.page = 0;
                         }
                     });
                 });
@@ -501,13 +277,14 @@ impl SwlistApp {
         };
 
         egui::Panel::left("sidebar")
-            .exact_size(196.0)
+            .exact_size((ui.available_width() * 0.16).clamp(160.0, 200.0))
             .frame(
                 egui::Frame::new()
                     .fill(BG)
                     .inner_margin(Margin::symmetric(12, 12)),
             )
             .show_inside(ui, |ui| {
+                egui::ScrollArea::vertical().id_salt("side_scroll").show(ui, |ui| {
                 ui.label(
                     egui::RichText::new("Sources")
                         .size(12.0)
@@ -569,14 +346,12 @@ impl SwlistApp {
                         });
                     });
                 }
+                });
             });
     }
 
-    fn render_bottom_bar(&mut self, ui: &mut egui::Ui, busy: bool, cmd: &str) {
+    fn render_actions(&mut self, ui: &mut egui::Ui, busy: bool, cmd: &str) {
         let has_cmd = !cmd.is_empty();
-        egui::Panel::bottom("action_bar")
-            .frame(bar_frame(true))
-            .show_inside(ui, |ui| {
                 ui.horizontal(|ui| {
                     if neu_button(
                         ui,
@@ -594,20 +369,6 @@ impl SwlistApp {
                     {
                         self.mode = UninstallMode::Purge;
                     }
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let selected_count = self.apps.iter().filter(|a| a.selected).count();
-                        let clear_label = if selected_count > 0 {
-                            format!("Clear ({selected_count})")
-                        } else {
-                            "Clear".into()
-                        };
-                        if neu_button(ui, &clear_label, false, has_cmd && !busy, false).clicked() {
-                            for app in &mut self.apps {
-                                app.selected = false;
-                            }
-                            self.status = "Selection cleared".into();
-                        }
-                    });
                 });
 
                 neu_well().show(ui, |ui| {
@@ -617,11 +378,11 @@ impl SwlistApp {
                             .desired_width(f32::INFINITY)
                             .frame(egui::Frame::NONE)
                             .font(egui::TextStyle::Monospace)
-                            .hint_text("Select apps to build command"),
+                            .hint_text("Nothing to run"),
                     );
                 });
 
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     if neu_button(ui, "Copy", false, has_cmd, false).clicked() {
                         ui.ctx().copy_text(cmd.to_owned());
                         self.status = "Copied command".into();
@@ -635,6 +396,7 @@ impl SwlistApp {
                         self.confirm = Some(PendingUninstall {
                             names: selected
                                 .iter()
+                                .filter(|a| a.source != AppSource::Opt || self.mode == UninstallMode::Purge)
                                 .map(|a| format!("{} ({})", a.name, a.source.label()))
                                 .collect(),
                             user_cmd,
@@ -665,16 +427,18 @@ impl SwlistApp {
                             );
                         });
                 }
-            });
     }
 
-    fn render_detail_pane(&mut self, ui: &mut egui::Ui) {
+    fn render_detail_pane(&mut self, ui: &mut egui::Ui, busy: bool, cmd: &str) {
         let mut copy_cleanup = false;
 
         egui::CentralPanel::default()
-            .frame(egui::Frame::new().fill(BG).inner_margin(Margin::same(24)))
+            .frame(egui::Frame::new().fill(BG).inner_margin(Margin::same(16)))
             .show_inside(ui, |ui| {
                 let Some(idx) = self.active_idx else {
+                    if !self.status.is_empty() {
+                        ui.label(egui::RichText::new(&self.status).size(11.0).color(TEXT_SECONDARY));
+                    }
                     ui.centered_and_justified(|ui| {
                         ui.label(
                             egui::RichText::new("Select an app to inspect details")
@@ -684,33 +448,22 @@ impl SwlistApp {
                     });
                     return;
                 };
-                let Some(app) = self.apps.get_mut(idx) else {
+                // copy, so the action buttons can borrow self
+                let Some(app) = self.apps.get(idx).cloned() else {
                     self.active_idx = None;
                     return;
                 };
 
-                // Capped step: a slow frame must not skip the whole animation.
-                let dt = ui.input(|i| i.stable_dt).min(1.0 / 30.0);
-                self.fade = (self.fade + dt / 0.35).min(1.0);
-                if self.fade < 1.0 {
-                    ui.ctx().request_repaint();
-                }
-                let t = egui::emath::easing::cubic_out(self.fade);
-                ui.multiply_opacity(t);
-                ui.add_space((1.0 - t) * 24.0);
                 egui::ScrollArea::vertical()
                     .id_salt("detail_scroll")
                     .show(ui, |ui| {
-                        // Uses Uiverse.io card radius (50px) and dual shadow (#bebebe / #ffffff)
-                        show_neu_card(ui, 50, 28, false, 14, 32, |ui| {
+                        show_neu_card(ui, 50, 0, false, 14, 32, |ui| {
                             ui.set_min_width(ui.available_width());
                             ui.horizontal(|ui| {
-                                soft_radio(ui, &mut app.selected);
                                 ui.label(
                                     egui::RichText::new(&app.name)
-                                        .size(22.0)
-                                        .color(TEXT_PRIMARY)
-                                        .strong(),
+                                    .size(22.0)
+                                    .color(TITLE),
                                 );
                             });
                             ui.label(
@@ -727,7 +480,8 @@ impl SwlistApp {
                                     ui.label(egui::RichText::new("Source").color(TEXT_MUTED));
                                     ui.label(
                                         egui::RichText::new(app.source.label())
-                                            .color(source_dot(app.source)),
+                                            .size(15.0)
+                                            .color(SOURCE),
                                     );
                                     ui.end_row();
                                     ui.label(egui::RichText::new("Version").color(TEXT_MUTED));
@@ -746,6 +500,9 @@ impl SwlistApp {
                                     ui.end_row();
                                 });
 
+                            ui.add_space(12.0);
+                            self.render_actions(ui, busy, cmd);
+
                             if !app.desc.is_empty() {
                                 ui.add_space(12.0);
                                 ui.separator();
@@ -753,13 +510,13 @@ impl SwlistApp {
                                 ui.label(
                                     egui::RichText::new("Description")
                                         .size(13.0)
-                                        .color(TEXT_PRIMARY)
+                                        .color(TITLE)
                                         .strong(),
                                 );
                                 ui.label(
                                     egui::RichText::new(&app.desc)
                                         .size(13.0)
-                                        .color(TEXT_SECONDARY),
+                                        .color(TEXT_PRIMARY),
                                 );
                             }
 
@@ -769,7 +526,7 @@ impl SwlistApp {
                             ui.label(
                                 egui::RichText::new("Dependencies")
                                     .size(13.0)
-                                    .color(TEXT_PRIMARY)
+                                    .color(TITLE)
                                     .strong(),
                             );
                             if app.deps.is_empty() {
@@ -795,7 +552,7 @@ impl SwlistApp {
                             ui.label(
                                 egui::RichText::new("User data ($HOME)")
                                     .size(13.0)
-                                    .color(TEXT_PRIMARY)
+                                    .color(TITLE)
                                     .strong(),
                             );
                             if self.active_leftovers.is_empty() {
@@ -851,20 +608,42 @@ impl eframe::App for SwlistApp {
                     self.pkexec_rx = None;
                     self.refresh();
                 }
-                Err(TryRecvError::Empty) => ui.ctx().request_repaint(),
+                Err(TryRecvError::Empty) => ui.ctx().request_repaint_after(std::time::Duration::from_millis(100)),
             }
         }
         if let Some(rx) = &self.update_rx {
             match rx.try_recv() {
                 Ok(msg) => {
-                    self.status = msg;
+                    self.update_msg = msg;
                     self.update_rx = None;
                 }
                 Err(TryRecvError::Disconnected) => {
-                    self.status = "Error: update check stopped unexpectedly.".into();
+                    self.update_msg = "Error: update check stopped unexpectedly.".into();
                     self.update_rx = None;
                 }
-                Err(TryRecvError::Empty) => ui.ctx().request_repaint(),
+                Err(TryRecvError::Empty) => ui.ctx().request_repaint_after(std::time::Duration::from_millis(100)),
+            }
+        }
+
+        if let Some(rx) = &self.load_rx {
+            match rx.try_recv() {
+            Ok(batch) => {
+            // remember the viewed app, sorting moves it
+            let active = self
+                .active_idx
+                .and_then(|i| self.apps.get(i))
+                .map(|a| (a.source, a.id.clone()));
+                self.apps.extend(batch);
+                self.apps.sort_by_cached_key(|a| a.name.to_lowercase());
+                self.active_idx = active.and_then(|(source, id)| {
+                    self.apps.iter().position(|a| a.source == source && a.id == id)
+                });
+                ui.ctx().request_repaint();
+            }
+                Err(TryRecvError::Empty) => ui
+                    .ctx()
+                    .request_repaint_after(std::time::Duration::from_millis(100)),
+                Err(TryRecvError::Disconnected) => self.load_rx = None,
             }
         }
 
@@ -877,7 +656,6 @@ impl eframe::App for SwlistApp {
         let cmd = self.selected_cmd();
 
         self.render_top_bar(ui, busy, checking_update);
-        self.render_bottom_bar(ui, busy, &cmd);
         self.render_sidebar(ui);
 
         let query = self.search.to_lowercase();
@@ -915,31 +693,18 @@ impl eframe::App for SwlistApp {
 
         let mut clicked_idx = None;
         egui::Panel::left("app_list_pane")
-            .exact_size(390.0)
+            .exact_size((ui.available_width() * 0.42).clamp(260.0, 460.0))
             .frame(
                 egui::Frame::new()
                     .fill(BG)
                     .inner_margin(Margin::symmetric(12, 12)),
             )
             .show_inside(ui, |ui| {
+                if soft_search(ui, &mut self.search).changed() {
+                    self.page = 0;
+                    ui.ctx().request_repaint();
+                }
                 ui.horizontal(|ui| {
-                    if neu_button(ui, "<", false, self.page > 0, false).clicked() {
-                        self.page -= 1;
-                    }
-                    ui.label(
-                        egui::RichText::new(format!(
-                            "{}/{} ({})",
-                            self.page + 1,
-                            total_pages,
-                            filtered.len()
-                        ))
-                        .monospace()
-                        .size(12.0)
-                        .color(TEXT_MUTED),
-                    );
-                    if neu_button(ui, ">", false, self.page + 1 < total_pages, false).clicked() {
-                        self.page += 1;
-                    }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         let by_size = self.sort_by == SortBy::SizeDesc;
                         if neu_button(ui, "Size", by_size, true, false).clicked() && !by_size {
@@ -954,11 +719,28 @@ impl eframe::App for SwlistApp {
                 });
 
                 ui.add_space(4.0);
+                egui::Panel::bottom("pager")
+                    .frame(egui::Frame::new().inner_margin(Margin::symmetric(0, 6)))
+                    .show_inside(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            // 56 + 96 + 56 plus two gaps
+                            ui.add_space(((ui.available_width() - 224.0) / 2.0).max(0.0));
+                            if neu_button(ui, "<", false, self.page > 0, false).clicked() {
+                                self.page -= 1;
+                            }
+                            ui.add_sized(
+                                [96.0, 32.0],
+                                egui::Label::new(format!("{}/{} ({})", self.page + 1, total_pages, filtered.len())),
+                            );
+                            if neu_button(ui, ">", false, self.page + 1 < total_pages, false).clicked() {
+                                self.page += 1;
+                            }
+                        });
+                    });
                 egui::ScrollArea::vertical()
                     .id_salt("apps_scroll")
                     .show(ui, |ui| {
                         egui::Frame::new()
-                            .inner_margin(Margin::same(16))
                             .show(ui, |ui| {
                                 for &i in &filtered[start..end] {
                                     let app = &mut self.apps[i];
@@ -967,53 +749,57 @@ impl eframe::App for SwlistApp {
                                         .sense(egui::Sense::click());
                                     let card = ui.scope_builder(builder, |ui| {
                                         ui.style_mut().interaction.selectable_labels = false;
-                                        show_neu_card(ui, 28, 16, app.selected, 6, 20, |ui| {
+                                        show_neu_card(ui, 28, 6, false, 6, 20, |ui| {
+                                            ui.spacing_mut().item_spacing.y = 2.0;
+                                            ui.spacing_mut().interact_size.y = 16.0;
+                                            ui.set_min_width(ui.available_width());
                                             ui.horizontal(|ui| {
-                                                soft_radio(ui, &mut app.selected);
-                                                ui.add(
-                                                    egui::Label::new(
-                                                        egui::RichText::new(&app.name)
-                                                            .size(14.0)
-                                                            .color(TEXT_PRIMARY),
-                                                    )
-                                                    .truncate(),
-                                                );
+                                                // size first, name takes what is left
                                                 ui.with_layout(
-                                                    egui::Layout::right_to_left(
-                                                        egui::Align::Center,
-                                                    ),
+                                                    egui::Layout::right_to_left(egui::Align::Center),
                                                     |ui| {
                                                         ui.label(
                                                             egui::RichText::new(&app.size)
                                                                 .monospace()
                                                                 .size(12.0)
-                                                                .color(TEXT_SECONDARY),
+                                                                .color(TEXT_PRIMARY),
+                                                        );
+                                                        ui.with_layout(
+                                                            egui::Layout::left_to_right(egui::Align::Center),
+                                                            |ui| {
+                                                                ui.add(
+                                                                    egui::Label::new(
+                                                                        egui::RichText::new(&app.name)
+                                                                            .size(17.0)
+                                                                            .color(TITLE),
+                                                                    )
+                                                                    .truncate(),
+                                                                );
+                                                            },
                                                         );
                                                     },
                                                 );
                                             });
                                             ui.horizontal(|ui| {
-                                                ui.add_space(28.0);
                                                 ui.label(
                                                     egui::RichText::new(app.source.label())
-                                                        .size(11.0)
-                                                        .color(source_dot(app.source)),
+                                                        .size(14.0)
+                                                        .color(SOURCE),
                                                 );
                                                 ui.label(
                                                     egui::RichText::new(&app.version)
                                                         .monospace()
                                                         .size(11.0)
-                                                        .color(TEXT_MUTED),
+                                                        .color(TEXT_PRIMARY),
                                                 );
                                             });
                                             if !app.desc.is_empty() {
                                                 ui.horizontal(|ui| {
-                                                    ui.add_space(28.0);
                                                     ui.add(
                                                         egui::Label::new(
                                                             egui::RichText::new(&app.desc)
                                                                 .size(12.0)
-                                                                .color(TEXT_SECONDARY),
+                                                                .color(TEXT_PRIMARY),
                                                         )
                                                         .truncate(),
                                                     );
@@ -1028,15 +814,17 @@ impl eframe::App for SwlistApp {
                                     {
                                         clicked_idx = Some(i);
                                     }
-                                    ui.add_space(16.0);
+                                    ui.add_space(4.0);
                                 }
                             });
                     });
             });
 
         if let Some(i) = clicked_idx.filter(|&i| self.active_idx != Some(i)) {
-            self.fade = 0.0;
             self.active_idx = Some(i);
+            for (n, a) in self.apps.iter_mut().enumerate() {
+                a.selected = n == i;
+            }
             if let Some(app) = self.apps.get_mut(i) {
                 if app.deps.is_empty() && app.source != AppSource::Opt {
                     app.deps = backend::fetch_deps(app);
@@ -1044,7 +832,7 @@ impl eframe::App for SwlistApp {
                 self.active_leftovers = backend::find_leftovers(app);
             }
         }
-        self.render_detail_pane(ui);
+        self.render_detail_pane(ui, busy, &cmd);
 
         if let Some(pending) = self.confirm.clone() {
             let mut start = false;
@@ -1062,6 +850,21 @@ impl eframe::App for SwlistApp {
                                 ui.label(egui::RichText::new(name).monospace().size(11.0));
                             }
                         });
+                    let removed = pending.apt_preview.as_deref().map(backend::apt_removals);
+                    let critical: Vec<&String> = removed
+                        .iter()
+                        .flatten()
+                        .filter(|p| backend::is_critical(p))
+                        .collect();
+                    let blocked = removed.as_ref().is_some_and(|r| r.is_empty()) || !critical.is_empty();
+                    if let Some(r) = &removed {
+                        ui.label(format!("APT will remove {} package(s)", r.len()));
+                    }
+                    if !critical.is_empty() {
+                        ui.colored_label(DANGER, format!("Blocked, system packages: {critical:?}"));
+                    } else if blocked {
+                        ui.colored_label(DANGER, "Blocked: APT dry-run failed.");
+                    }
                     if let Some(preview) = &pending.apt_preview {
                         ui.add_space(6.0);
                         ui.label("APT dry-run (apt -s):");
@@ -1074,7 +877,7 @@ impl eframe::App for SwlistApp {
                     }
                     ui.add_space(8.0);
                     ui.horizontal(|ui| {
-                        if neu_button(ui, "Confirm", false, true, true).clicked() {
+                        if neu_button(ui, "Confirm", false, !blocked, true).clicked() {
                             start = true;
                         }
                         if neu_button(ui, "Cancel", false, true, false).clicked() {

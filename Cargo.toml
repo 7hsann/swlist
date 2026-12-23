@@ -16,7 +16,11 @@ assets = [
     ["assets/swlist.png", "usr/share/icons/hicolor/256x256/apps/", "644"],
 ]
 
-
 [dependencies]
 eframe = "0.34"
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true
 
