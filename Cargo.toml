@@ -1,23 +1,24 @@
 [package]
 name = "swlist"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 description = "Control-panel style GUI for listing and uninstalling Linux apps"
 license = "MIT"
 repository = "https://github.com/7hsann/swlist"
 
 [package.metadata.deb]
-maintainer = "7hsann <you@example.com>"
+maintainer = "7hsann <7hsann@gmail.com>"
 depends = "$auto"
 section = "utils"
 assets = [
     ["target/release/swlist", "usr/bin/", "755"],
     ["assets/swlist.desktop", "usr/share/applications/", "644"],
     ["assets/swlist.png", "usr/share/icons/hicolor/256x256/apps/", "644"],
+    ["assets/swlist.svg", "usr/share/icons/hicolor/scalable/apps/", "644"],
 ]
 
 [dependencies]
-eframe = "0.34"
+eframe = { version = "0.34", default-features = false, features = ["glow", "default_fonts", "x11", "accesskit"] }
 
 [profile.release]
 lto = true
