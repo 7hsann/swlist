@@ -243,6 +243,43 @@ pub fn find_leftovers(app: &AppEntry) -> Vec<String> {
     found
 }
 
+fn app_folder(app: &AppEntry) -> Option<String> {
+    match app.source {
+        AppSource::Opt => Some(app.id.clone()),
+        AppSource::Flatpak => run_cmd("flatpak", &["info", "--show-location", &app.id])
+            .map(|s| s.trim().to_owned()),
+        AppSource::Apt => {
+            let out = run_cmd("dpkg", &["-L", &app.id])?;
+            let parent = |p: &str| p.rsplit_once('/').map(|(dir, _)| dir.to_owned());
+            let suffix = format!("/{}", app.id);
+            let is_dir = |p: &str| std::path::Path::new(p).is_dir();
+            // app's own folder first, then where its program lives
+            out.lines()
+                .find(|p| p.starts_with("/opt/") && !is_dir(p))
+                .and_then(parent)
+                .or_else(|| {
+                    out.lines()
+                        .find(|p| p.ends_with(&suffix) && is_dir(p))
+                        .map(str::to_owned)
+                })
+                .or_else(|| {
+                    out.lines()
+                        .find(|p| p.starts_with("/usr/bin/"))
+                        .and_then(parent)
+                })
+        }
+    }
+}
+
+pub fn open_folder(app: &AppEntry) -> Result<(), String> {
+    let dir = app_folder(app).ok_or("No folder found for this app")?;
+    Command::new("xdg-open")
+        .arg(&dir)
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| format!("Could not open {dir}: {e}"))
+}
+
 pub fn build_leftover_cmd(paths: &[String]) -> String {
     let Ok(home) = std::env::var("HOME") else {
         return String::new();

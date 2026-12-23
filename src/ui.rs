@@ -412,6 +412,13 @@ impl SwlistApp {
                             Err(err) => self.status = err,
                         }
                     }
+                    if neu_button(ui, "Open Folder", false, true, false).clicked() {
+                        if let Some(app) = self.active_idx.and_then(|i| self.apps.get(i)) {
+                            if let Err(err) = backend::open_folder(app) {
+                                self.status = err;
+                            }
+                        }
+                    }
                 });
 
                 if !self.status.is_empty() {
