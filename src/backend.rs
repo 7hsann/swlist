@@ -280,6 +280,51 @@ pub fn open_folder(app: &AppEntry) -> Result<(), String> {
         .map_err(|e| format!("Could not open {dir}: {e}"))
 }
 
+pub fn install_date(app: &AppEntry) -> String {
+    let path = match app.source {
+        AppSource::Apt => {
+            let file = format!("/var/lib/dpkg/info/{}.list", app.id);
+            if std::path::Path::new(&file).exists() {
+                Some(file)
+            } else {
+                // multi-arch packages are saved as name:arch.list
+                run_cmd("dpkg", &["--print-architecture"])
+                    .map(|a| format!("/var/lib/dpkg/info/{}:{}.list", app.id, a.trim()))
+            }
+        }
+        _ => app_folder(app),
+    };
+    path.and_then(|p| run_cmd("date", &["-r", &p, "+%d %b %Y %H:%M"]))
+        .map(|s| s.trim().to_owned())
+        .unwrap_or_else(|| "-".into())
+}
+
+pub fn publisher(app: &AppEntry) -> String {
+    let out = match app.source {
+        AppSource::Apt => run_cmd("dpkg-query", &["-W", "-f=${Maintainer}", &app.id]),
+        AppSource::Flatpak => run_cmd("flatpak", &["info", "--show-origin", &app.id]),
+        AppSource::Opt => None,
+    };
+    // drop the <email> part
+    out.and_then(|s| s.split('<').next().map(|n| n.trim().to_owned()))
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "-".into())
+}
+
+pub fn permissions(app: &AppEntry) -> Vec<String> {
+    if app.source != AppSource::Flatpak {
+        return vec!["No sandbox: same access as your user".into()];
+    }
+    let Some(out) = run_cmd("flatpak", &["info", "--show-permissions", &app.id]) else {
+        return vec!["Could not read permissions".into()];
+    };
+    // keep "key=value" lines, skip [section] headers
+    out.lines()
+        .filter(|l| l.contains('='))
+        .map(|l| l.trim_end_matches(';').replace(';', ", ").replacen('=', ": ", 1))
+        .collect()
+}
+
 pub fn build_leftover_cmd(paths: &[String]) -> String {
     let Ok(home) = std::env::var("HOME") else {
         return String::new();
@@ -450,11 +495,21 @@ pub fn run_uninstall(user_cmd: &str, root_cmd: &str) -> Result<String, String> {
 
 pub fn run_in_terminal(cmd: &str) -> Result<(), String> {
     let script = format!("{cmd}; echo; read -p 'Press Enter to close...' _");
-    Command::new("gnome-terminal")
-        .args(["--", "sh", "-c", &script])
-        .spawn()
-        .map(|_| ())
-        .map_err(|e| format!("Failed to launch gnome-terminal: {e}"))
+    // (terminal, flag that means "run this command")
+    for (term, flag) in [
+        ("x-terminal-emulator", "-e"),
+        ("gnome-terminal", "--"),
+        ("xfce4-terminal", "-x"),
+        ("konsole", "-e"),
+        ("xterm", "-e"),
+    ] {
+        match Command::new(term).args([flag, "sh", "-c", &script]).spawn() {
+            Ok(_) => return Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(format!("Failed to launch {term}: {e}")),
+        }
+    }
+    Err("No terminal found. Use Copy and paste it yourself.".into())
 }
 
 const UPDATE_API: &str = "https://api.github.com/repos/7hsann/swlist/releases/latest";

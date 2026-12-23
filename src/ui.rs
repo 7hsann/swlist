@@ -142,6 +142,9 @@ pub struct SwlistApp {
     page: usize,
     active_idx: Option<usize>,
     active_leftovers: Vec<String>,
+    active_date: String,
+    active_publisher: String,
+    active_perms: Vec<String>,
     mode: UninstallMode,
     status: String,
     confirm: Option<PendingUninstall>,
@@ -174,6 +177,9 @@ impl Default for SwlistApp {
             page: 0,
             active_idx: None,
             active_leftovers: Vec::new(),
+            active_date: String::new(),
+            active_publisher: String::new(),
+            active_perms: Vec::new(),
             mode: UninstallMode::Remove,
             status: String::new(),
             confirm: None,
@@ -505,6 +511,16 @@ impl SwlistApp {
                                             .color(TEXT_PRIMARY),
                                     );
                                     ui.end_row();
+                                    ui.label(egui::RichText::new("Updated").color(TEXT_MUTED));
+                                    ui.label(
+                                        egui::RichText::new(&self.active_date)
+                                            .monospace()
+                                            .color(TEXT_PRIMARY),
+                                    );
+                                    ui.end_row();
+                                    ui.label(egui::RichText::new("Publisher").color(TEXT_MUTED));
+                                    ui.label(egui::RichText::new(&self.active_publisher).color(TEXT_PRIMARY));
+                                    ui.end_row();
                                 });
 
                             ui.add_space(12.0);
@@ -527,6 +543,22 @@ impl SwlistApp {
                                 );
                             }
 
+                            ui.add_space(12.0);
+                            ui.separator();
+                            ui.add_space(8.0);
+                            ui.label(
+                                egui::RichText::new("Permissions")
+                                    .size(13.0)
+                                    .color(TITLE)
+                                    .strong(),
+                            );
+                            for line in &self.active_perms {
+                                ui.label(
+                                    egui::RichText::new(line)
+                                        .size(12.0)
+                                        .color(TEXT_SECONDARY),
+                                );
+                            }
                             ui.add_space(12.0);
                             ui.separator();
                             ui.add_space(8.0);
@@ -837,6 +869,9 @@ impl eframe::App for SwlistApp {
                     app.deps = backend::fetch_deps(app);
                 }
                 self.active_leftovers = backend::find_leftovers(app);
+                self.active_date = backend::install_date(app);
+                self.active_publisher = backend::publisher(app);
+                self.active_perms = backend::permissions(app);
             }
         }
         self.render_detail_pane(ui, busy, &cmd);
