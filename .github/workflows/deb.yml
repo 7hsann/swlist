@@ -6,7 +6,7 @@ jobs:
     runs-on: ubuntu-latest
     container: ubuntu:22.04 # oldest glibc among supported Mint (21.x)
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - run: |
           apt-get update
           apt-get install -y build-essential curl ca-certificates
@@ -19,7 +19,7 @@ jobs:
           need=$(dpkg-deb -f target/debian/*.deb Depends | grep -oP 'libc6 \(>= \K[0-9.]+')
           echo "needs glibc $need"
           dpkg --compare-versions "$need" le 2.35
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: swlist-deb
           path: target/debian/*.deb
