@@ -113,6 +113,8 @@ pub fn load_apt() -> Vec<AppEntry> {
                 is_main: desktop_ids.contains(&pkg.to_lowercase()), // shortcut: matches .desktop stem or Exec basename, not dpkg -S
                 deps: Vec::new(),
                 selected: false,
+                modified: 0,
+                date_text: String::new(),
             })
         })
         .collect()
@@ -144,6 +146,8 @@ pub fn load_flatpak() -> Vec<AppEntry> {
                 is_main: true,
                 deps: Vec::new(),
                 selected: false,
+                modified: 0,
+                date_text: String::new(),
             })
         })
         .collect()
@@ -185,6 +189,8 @@ pub fn load_opt() -> Vec<AppEntry> {
                 is_main: true,
                 deps: Vec::new(),
                 selected: false,
+                modified: 0,
+                date_text: String::new(),
             })
         })
         .collect()
@@ -280,8 +286,8 @@ pub fn open_folder(app: &AppEntry) -> Result<(), String> {
         .map_err(|e| format!("Could not open {dir}: {e}"))
 }
 
-pub fn install_date(app: &AppEntry) -> String {
-    let path = match app.source {
+fn date_path(app: &AppEntry) -> Option<String> {
+    match app.source {
         AppSource::Apt => {
             let file = format!("/var/lib/dpkg/info/{}.list", app.id);
             if std::path::Path::new(&file).exists() {
@@ -293,8 +299,29 @@ pub fn install_date(app: &AppEntry) -> String {
             }
         }
         _ => app_folder(app),
-    };
-    path.and_then(|p| run_cmd("date", &["-r", &p, "+%d %b %Y %H:%M"]))
+    }
+}
+
+pub fn modified_secs(app: &AppEntry) -> u64 {
+    date_path(app)
+        .and_then(|p| {
+            let time = fs::metadata(p).ok()?.modified().ok()?;
+            time.duration_since(std::time::UNIX_EPOCH).ok()
+        })
+        .map_or(0, |d| d.as_secs())
+}
+
+pub fn date_text(secs: u64) -> String {
+    if secs == 0 {
+        return "-".into();
+    }
+    run_cmd("date", &["-d", &format!("@{secs}"), "+%d %b %Y"])
+        .map_or_else(|| "-".into(), |s| s.trim().to_owned())
+}
+
+pub fn install_date(app: &AppEntry) -> String {
+    date_path(app)
+        .and_then(|p| run_cmd("date", &["-r", &p, "+%d %b %Y %H:%M"]))
         .map(|s| s.trim().to_owned())
         .unwrap_or_else(|| "-".into())
 }
@@ -553,6 +580,8 @@ mod tests {
             is_main: true,
             deps: Vec::new(),
             selected: true,
+            modified: 0,
+            date_text: String::new(),
         }
     }
 

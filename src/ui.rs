@@ -123,6 +123,7 @@ enum KindFilter {
 enum SortBy {
     Name,
     SizeDesc,
+    DateDesc,
 }
 
 #[derive(Clone)]
@@ -159,7 +160,11 @@ fn spawn_load() -> Receiver<Vec<AppEntry>> {
     for load in [backend::load_apt, backend::load_flatpak, backend::load_opt] {
         let tx = tx.clone();
         thread::spawn(move || {
-            let _ = tx.send(load());
+            let mut apps = load();
+            for app in &mut apps {
+                app.date_text = backend::date_text(app.modified);
+            }
+            let _ = tx.send(apps);
         });
     }
     rx
@@ -724,7 +729,9 @@ impl eframe::App for SwlistApp {
                     .cmp(&backend::parse_size_kb(&self.apps[a].size))
             });
         }
-
+        if self.sort_by == SortBy::DateDesc {
+            filtered.sort_by_key(|&i| std::cmp::Reverse(self.apps[i].modified));
+        }
         let total_pages = filtered.len().max(1).div_ceil(PAGE_SIZE);
         self.page = self.page.min(total_pages - 1);
         let start = self.page * PAGE_SIZE;
@@ -745,12 +752,18 @@ impl eframe::App for SwlistApp {
                 }
                 ui.horizontal(|ui| {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let by_name = self.sort_by == SortBy::Name;
                         let by_size = self.sort_by == SortBy::SizeDesc;
+                        let by_date = self.sort_by == SortBy::DateDesc;
+                        if neu_button(ui, "Date", by_date, true, false).clicked() && !by_date {
+                            self.sort_by = SortBy::DateDesc;
+                            self.page = 0;
+                        }
                         if neu_button(ui, "Size", by_size, true, false).clicked() && !by_size {
                             self.sort_by = SortBy::SizeDesc;
                             self.page = 0;
                         }
-                        if neu_button(ui, "Name", !by_size, true, false).clicked() && by_size {
+                        if neu_button(ui, "Name", by_name, true, false).clicked() && !by_name {
                             self.sort_by = SortBy::Name;
                             self.page = 0;
                         }
@@ -797,6 +810,13 @@ impl eframe::App for SwlistApp {
                                                 ui.with_layout(
                                                     egui::Layout::right_to_left(egui::Align::Center),
                                                     |ui| {
+                                                        ui.add_space(10.0); // clear of scroll bar
+                                                        ui.label(
+                                                            egui::RichText::new(&app.date_text)
+                                                                .monospace()
+                                                                .size(12.0)
+                                                                .color(TEXT_MUTED),
+                                                        );
                                                         ui.label(
                                                             egui::RichText::new(&app.size)
                                                                 .monospace()

@@ -32,4 +32,6 @@ pub struct AppEntry {
     pub is_main: bool,
     pub deps: Vec<String>,
     pub selected: bool,
+    pub modified: u64,
+    pub date_text: String,
 }
