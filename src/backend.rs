@@ -315,7 +315,7 @@ pub fn date_text(secs: u64) -> String {
     if secs == 0 {
         return "-".into();
     }
-    run_cmd("date", &["-d", &format!("@{secs}"), "+%d %b %Y"])
+    run_cmd("date", &["-d", &format!("@{secs}"), "+%d/%m/%y"])
         .map_or_else(|| "-".into(), |s| s.trim().to_owned())
 }
 

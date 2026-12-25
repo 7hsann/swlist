@@ -63,12 +63,15 @@ fn show_neu_card<R>(
         .show(ui, add_contents)
 }
 
-fn neu_button(
+const COL_W: f32 = 72.0; // width of Size and Date columns
+
+fn styled_button(
     ui: &mut egui::Ui,
     label: &str,
     active: bool,
     enabled: bool,
     danger: bool,
+    left: bool,
 ) -> egui::Response {
     let color = if !enabled {
         TEXT_MUTED
@@ -77,7 +80,13 @@ fn neu_button(
     } else {
         TEXT_PRIMARY
     };
-    let button = egui::Button::new(egui::RichText::new(label).size(13.0).color(color))
+    let text = egui::RichText::new(label).size(13.0).color(color);
+    let button = if left {
+        egui::Button::new((text, egui::Atom::grow())) // grow fills the right side
+    } else {
+        egui::Button::new(text)
+    };
+    let button = button
         .fill(Color32::TRANSPARENT)
         .stroke(Stroke::NONE)
         .min_size(egui::vec2(56.0, 32.0));
@@ -90,6 +99,14 @@ fn neu_button(
         );
     }
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+fn neu_button(ui: &mut egui::Ui, label: &str, active: bool, enabled: bool, danger: bool) -> egui::Response {
+    styled_button(ui, label, active, enabled, danger, false)
+}
+
+fn side_button(ui: &mut egui::Ui, label: &str, active: bool) -> egui::Response {
+    styled_button(ui, label, active, true, false, true)
 }
 
 fn soft_search(ui: &mut egui::Ui, text: &mut String) -> egui::Response {
@@ -162,6 +179,7 @@ fn spawn_load() -> Receiver<Vec<AppEntry>> {
         thread::spawn(move || {
             let mut apps = load();
             for app in &mut apps {
+                app.modified = backend::modified_secs(app);
                 app.date_text = backend::date_text(app.modified);
             }
             let _ = tx.send(apps);
@@ -311,7 +329,7 @@ impl SwlistApp {
                 ] {
                     let selected = self.filter == val;
                     ui.horizontal(|ui| {
-                        if neu_button(ui, label, selected, true, false).clicked() && !selected {
+                        if side_button(ui, label, selected).clicked() && !selected {
                             self.filter = val;
                             self.page = 0;
                         }
@@ -343,7 +361,7 @@ impl SwlistApp {
                 ] {
                     let selected = self.kind_filter == val;
                     ui.horizontal(|ui| {
-                        if neu_button(ui, label, selected, true, false).clicked() && !selected {
+                        if side_button(ui, label, selected).clicked() && !selected {
                             self.kind_filter = val;
                             self.page = 0;
                         }
@@ -750,23 +768,35 @@ impl eframe::App for SwlistApp {
                     self.page = 0;
                     ui.ctx().request_repaint();
                 }
-                ui.horizontal(|ui| {
+                                ui.horizontal(|ui| {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         let by_name = self.sort_by == SortBy::Name;
                         let by_size = self.sort_by == SortBy::SizeDesc;
                         let by_date = self.sort_by == SortBy::DateDesc;
-                        if neu_button(ui, "Date", by_date, true, false).clicked() && !by_date {
+                        let cell = egui::vec2(COL_W, 32.0);
+                        let center = egui::Layout::top_down(egui::Align::Center);
+
+                        ui.add_space(16.0); // same right gap as cards
+                        let date = ui.allocate_ui_with_layout(cell, center, |ui| {
+                            neu_button(ui, "Date", by_date, true, false)
+                        });
+                        if date.inner.clicked() && !by_date {
                             self.sort_by = SortBy::DateDesc;
                             self.page = 0;
                         }
-                        if neu_button(ui, "Size", by_size, true, false).clicked() && !by_size {
+                        let size = ui.allocate_ui_with_layout(cell, center, |ui| {
+                            neu_button(ui, "Size", by_size, true, false)
+                        });
+                        if size.inner.clicked() && !by_size {
                             self.sort_by = SortBy::SizeDesc;
                             self.page = 0;
                         }
-                        if neu_button(ui, "Name", by_name, true, false).clicked() && !by_name {
-                            self.sort_by = SortBy::Name;
-                            self.page = 0;
-                        }
+                        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                            if neu_button(ui, "Name", by_name, true, false).clicked() && !by_name {
+                                self.sort_by = SortBy::Name;
+                                self.page = 0;
+                            }
+                        });
                     });
                 });
 
@@ -811,17 +841,23 @@ impl eframe::App for SwlistApp {
                                                     egui::Layout::right_to_left(egui::Align::Center),
                                                     |ui| {
                                                         ui.add_space(10.0); // clear of scroll bar
-                                                        ui.label(
-                                                            egui::RichText::new(&app.date_text)
-                                                                .monospace()
-                                                                .size(12.0)
-                                                                .color(TEXT_MUTED),
+                                                        ui.add_sized(
+                                                            [COL_W, 16.0],
+                                                            egui::Label::new(
+                                                                egui::RichText::new(&app.date_text)
+                                                                    .monospace()
+                                                                    .size(12.0)
+                                                                    .color(TEXT_MUTED),
+                                                            ),
                                                         );
-                                                        ui.label(
-                                                            egui::RichText::new(&app.size)
-                                                                .monospace()
-                                                                .size(12.0)
-                                                                .color(TEXT_PRIMARY),
+                                                        ui.add_sized(
+                                                            [COL_W, 16.0],
+                                                            egui::Label::new(
+                                                                egui::RichText::new(&app.size)
+                                                                    .monospace()
+                                                                    .size(12.0)
+                                                                    .color(TEXT_PRIMARY),
+                                                            ),
                                                         );
                                                         ui.with_layout(
                                                             egui::Layout::left_to_right(egui::Align::Center),
